@@ -94,6 +94,11 @@ pub struct GenOptions {
     /// "Through the ISP": domains (and their subdomains) / IPs / CIDRs that go straight
     /// out of the physical uplink — past the tunnel and past the VPN.
     pub provider_list: Vec<String>,
+    /// Resolve destinations to IPv4 here (DNS follows routing: DoH through the VPN for
+    /// VPN sites) and hand the VPN server an address instead of a name — it can no
+    /// longer pick IPv6 for some connections and IPv4 for others. Sites like Google see
+    /// one IP per session instead of two and stop flagging "suspicious traffic".
+    pub ipv4_only: bool,
 }
 
 /// A "through the ISP" entry: an IP/CIDR, or a domain (also pasted as a URL or
@@ -168,6 +173,7 @@ impl Default for GenOptions {
             direct_via_wg: false,
             proxy_via_wg: false,
             provider_list: Vec::new(),
+            ipv4_only: false,
         }
     }
 }
@@ -342,6 +348,11 @@ pub fn generate(opts: &GenOptions) -> Value {
     rules.push(json!({ "action": "sniff" }));
     if opts.tun {
         rules.push(json!({ "protocol": "dns", "action": "hijack-dns" }));
+    }
+    // IPv4 only: resolve here, before any rule sends the connection on (domain rules
+    // still match: the sniffed name is kept).
+    if opts.ipv4_only && has_proxy {
+        rules.push(json!({ "action": "resolve", "strategy": "ipv4_only" }));
     }
     // The app's own geo-list downloads always go through the VPN (the ISP often
     // blocks raw.githubusercontent.com), regardless of the routing mode.
@@ -520,6 +531,11 @@ pub fn generate(opts: &GenOptions) -> Value {
         "dns-direct"
     };
     cfg["dns"] = json!({ "servers": servers, "rules": dns_rules, "final": dns_final });
+    // IPv4 only: the system's own lookups (TUN) get A records only, too — an app can't
+    // pick an IPv6 address the VPN would carry out of a different exit.
+    if opts.ipv4_only && has_proxy {
+        cfg["dns"]["strategy"] = json!("ipv4_only");
+    }
 
     cfg
 }
@@ -1126,6 +1142,30 @@ mod tests {
         assert_eq!(parse("localhost"), "-");
         assert_eq!(parse("a..b"), "-");
         assert_eq!(parse(""), "-");
+    }
+
+    #[test]
+    fn ipv4_only_resolves_locally_after_sniff() {
+        for tun in [false, true] {
+            let cfg = generate(&GenOptions { ipv4_only: true, tun, ..only_youtube() });
+            let r = rules(&cfg);
+            let resolve = r.iter().position(|x| x == &json!({ "action": "resolve", "strategy": "ipv4_only" })).unwrap();
+            let sniff = r.iter().position(|x| x["action"] == "sniff").unwrap();
+            let first_route = r.iter().position(|x| x.get("outbound").is_some()).unwrap();
+            assert!(sniff < resolve && resolve < first_route, "{r:?}");
+            if tun {
+                assert_eq!(r[1]["action"], "hijack-dns");
+            }
+            assert_eq!(cfg["dns"]["strategy"], "ipv4_only");
+            // Only the resolve rule and the DNS strategy change.
+            let mut plain = generate(&GenOptions { tun, ..only_youtube() });
+            plain["route"]["rules"].as_array_mut().unwrap().insert(resolve, r[resolve].clone());
+            plain["dns"]["strategy"] = json!("ipv4_only");
+            assert_eq!(cfg, plain);
+        }
+        // Without a VPN profile there's no VPN exit to keep stable: nothing changes.
+        let cfg = generate(&GenOptions { ipv4_only: true, ..GenOptions::default() });
+        assert_eq!(cfg, generate(&GenOptions::default()));
     }
 
     #[test]

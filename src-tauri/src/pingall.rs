@@ -49,11 +49,11 @@ fn free_port() -> Result<u16, String> {
 }
 
 #[tauri::command]
-pub async fn profiles_ping_all(app: AppHandle) -> Result<HashMap<String, PingResult>, String> {
+pub async fn profiles_ping_all(app: AppHandle, subscription_id: Option<String>) -> Result<HashMap<String, PingResult>, String> {
     if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return Err("проверка уже идёт".into());
     }
-    let r = tauri::async_runtime::spawn_blocking(move || run(&app))
+    let r = tauri::async_runtime::spawn_blocking(move || run(&app, subscription_id.as_deref()))
         .await
         .map_err(|e| format!("внутренняя ошибка: {e}"))
         .and_then(|r| r);
@@ -61,8 +61,10 @@ pub async fn profiles_ping_all(app: AppHandle) -> Result<HashMap<String, PingRes
     r
 }
 
-fn run(app: &AppHandle) -> Result<HashMap<String, PingResult>, String> {
-    let profiles = app.state::<ProfileStore>().list();
+fn run(app: &AppHandle, subscription_id: Option<&str>) -> Result<HashMap<String, PingResult>, String> {
+    let profiles: Vec<_> = app.state::<ProfileStore>().list().into_iter()
+        .filter(|profile| profile.subscription.as_deref() == subscription_id)
+        .collect();
     if profiles.is_empty() {
         return Ok(HashMap::new());
     }

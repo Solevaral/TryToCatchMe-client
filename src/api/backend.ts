@@ -215,6 +215,7 @@ export interface Subscription {
   /** Bytes / unix seconds from the panel's subscription-userinfo header. */
   info?: { upload: number; download: number; total: number; expire?: number | null } | null;
   updated_at: number;
+  auto_switch: boolean;
 }
 
 export async function subscriptionsList(): Promise<Subscription[]> {
@@ -223,6 +224,10 @@ export async function subscriptionsList(): Promise<Subscription[]> {
 
 export async function subscriptionUpdate(id: string): Promise<ImportResult> {
   return await invoke<ImportResult>("subscription_update", { id });
+}
+
+export async function subscriptionSetAuto(id: string, enabled: boolean): Promise<void> {
+  await invoke("subscription_set_auto", { id, enabled });
 }
 
 export async function subscriptionRemove(id: string): Promise<void> {
@@ -251,7 +256,8 @@ export type PingResult =
   | { status: "fail"; reason: string };
 
 /** Test every profile through its own server, past the active VPN. Keys: profile ids. */
-export const profilesPingAll = () => invoke<Record<string, PingResult>>("profiles_ping_all");
+export const profilesPingAll = (subscriptionId: string | null) =>
+  invoke<Record<string, PingResult>>("profiles_ping_all", { subscriptionId });
 
 export async function profilesSetActive(id: string | null): Promise<void> {
   await invoke("profiles_set_active", { id });

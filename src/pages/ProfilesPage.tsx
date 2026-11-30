@@ -13,6 +13,7 @@ import {
   subscriptionsList,
   subscriptionUpdate,
   subscriptionRemove,
+  subscriptionSetAuto,
   type Profile,
   type Subscription,
   type ImportResult,
@@ -31,7 +32,7 @@ const PROTO_ICON: Record<string, string> = {
 // Keep the latest measurements across page switches, keyed by the measured outbound.
 let pingCache: Record<string, PingResult> = {};
 let pingFingerprints: Record<string, string> = {};
-let pingTimestamp: number | null = null;
+const pingTimestamps = new Map<string | null, number>();
 
 /** "tcp · reality · vision" — what the profile actually uses, at a glance. */
 function transportLabel(p: Profile): string {
@@ -61,9 +62,11 @@ function subscriptionLabel(s: Subscription, count: number): string {
 }
 
 export default function ProfilesPage() {
-  const { status, toggle, restart, connected, busy } = useConnection();
+  const { status, toggle, restart, disconnect, connected, busy } = useConnection();
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
+  const [openSubscriptionId, setOpenSubscriptionId] = useState<string | null>(null);
+  const [savingAuto, setSavingAuto] = useState(false);
   const selecting = useRef(false);
   const importDialog = useRef<HTMLDialogElement>(null);
   const [importDraft, setImportDraft] = useState("");
@@ -76,22 +79,29 @@ export default function ProfilesPage() {
   const [pinging, setPinging] = useState(false);
   const [search, setSearch] = useState("");
   const [sortPing, setSortPing] = useState(false);
-  const [pingAt, setPingAt] = useState<number | null>(pingTimestamp);
+  const subscription = subscriptions.find((s) => s.id === openSubscriptionId);
+  const scope = subscription?.id ?? null;
+  const visibleProfiles = profiles.filter((p) => (p.subscription ?? null) === scope);
+  const pingAt = pingTimestamps.get(scope);
 
   async function pingAll() {
     setPinging(true);
     setNotice("");
     try {
-      const measured = Object.fromEntries(profiles.map((p) => [p.id, JSON.stringify(p.outbound)]));
-      const results = await profilesPingAll();
+      const measured = Object.fromEntries(visibleProfiles.map((p) => [p.id, JSON.stringify(p.outbound)]));
+      const results = await profilesPingAll(scope);
       const current = await profilesList();
       pingCache = Object.fromEntries(current
-        .filter((p) => measured[p.id] === JSON.stringify(p.outbound) && results[p.id])
-        .map((p) => [p.id, results[p.id]]));
-      pingFingerprints = measured;
-      pingTimestamp = Date.now();
+        .flatMap((p) => {
+          const fingerprint = JSON.stringify(p.outbound);
+          const result = (p.subscription ?? null) === scope
+            ? (fingerprint === measured[p.id] ? results[p.id] : undefined)
+            : (fingerprint === pingFingerprints[p.id] ? pingCache[p.id] : undefined);
+          return result ? [[p.id, result]] : [];
+        }));
+      pingFingerprints = { ...pingFingerprints, ...measured };
+      pingTimestamps.set(scope, Date.now());
       setPings(pingCache);
-      setPingAt(pingTimestamp);
     } catch (e) {
       setNotice(String(e));
     } finally {
@@ -112,11 +122,13 @@ export default function ProfilesPage() {
     setProfiles(list);
     setActiveId(active);
     setSubscriptions(subs);
+    setOpenSubscriptionId((current) => subs.some((s) => s.id === current) ? current : null);
+    return active;
   }, []);
 
   /** Log and summarize an import / subscription update; reconnect if the active server changed. */
   async function report(res: ImportResult) {
-    await refresh();
+    const active = await refresh();
     const log = useLogStore.getState().add;
     res.added.forEach((p) => log("app", `Импортирован профиль «${p.name}» (${transportLabel(p)})`));
     res.errors.forEach((err) => log("warning", `Ссылка не импортирована — ${err}`));
@@ -127,7 +139,10 @@ export default function ProfilesPage() {
       parts.push(`Не импортировано: ${res.errors.length} — первая причина: ${res.errors[0]} (все причины — во вкладке «Логи»)`);
     setNotice(parts.join(" · ") || "Ничего не найдено");
     // The active server's settings changed or it left the list — apply right away.
-    if (res.active_changed && connected) await restart();
+    if (res.active_changed && connected) {
+      if (active) await restart();
+      else await disconnect();
+    }
   }
 
   useFreshData(async () => { await refresh().catch((e) => setNotice(String(e))); }, ["profiles://changed"]);
@@ -169,9 +184,27 @@ export default function ProfilesPage() {
       const removesActive = profiles.some((p) => p.id === activeId && p.subscription === s.id);
       await subscriptionRemove(s.id);
       await refresh();
-      if (removesActive && connected) await restart();
+      if (removesActive && connected) await disconnect();
     } catch (e) {
       setNotice(String(e));
+    }
+  }
+
+  function openSubscription(id: string | null) {
+    setOpenSubscriptionId(id);
+    setSearch("");
+    setNotice("");
+  }
+
+  async function setSubscriptionAuto(id: string, enabled: boolean) {
+    setSavingAuto(true);
+    try {
+      await subscriptionSetAuto(id, enabled);
+      await refresh();
+    } catch (e) {
+      setNotice(String(e));
+    } finally {
+      setSavingAuto(false);
     }
   }
 
@@ -202,15 +235,19 @@ export default function ProfilesPage() {
     if (!window.confirm("Удалить профиль?")) return;
     try {
       await profilesRemove(id);
-      await refresh();
-      if (id === activeId && connected) await restart();
+      const active = await refresh();
+      if (id === activeId && connected) {
+        if (active) await restart();
+        else await disconnect();
+      }
     } catch (e) {
       setNotice(String(e));
     }
   }
 
-  const active = profiles.find((p) => p.id === activeId) || null;
-  const filtered = profiles.filter((p) => `${p.name} ${p.protocol} ${p.server}`.toLowerCase().includes(search.toLowerCase()));
+  const active = (subscription ? visibleProfiles : profiles).find((p) => p.id === activeId);
+  const activeSubscription = subscriptions.find((s) => s.id === active?.subscription);
+  const filtered = visibleProfiles.filter((p) => `${p.name} ${p.protocol} ${p.server}`.toLowerCase().includes(search.toLowerCase()));
   const pingMs = (p: Profile) => {
     const result = pings[p.id];
     return result && result.status !== "fail" ? result.ms : Number.MAX_SAFE_INTEGER;
@@ -218,8 +255,11 @@ export default function ProfilesPage() {
   if (sortPing) filtered.sort((a, b) => pingMs(a) - pingMs(b));
 
   return (
-    <div>
-      <h1 className="page-title">Профили</h1>
+    <div key={scope ?? "personal"} className="page-enter">
+      {subscription && (
+        <button className="btn" style={{ marginBottom: 12 }} onClick={() => openSubscription(null)}>← Назад</button>
+      )}
+      <h1 className="page-title">{subscription?.name ?? "Профили"}</h1>
 
       <div className="card" style={{ marginBottom: 18 }}>
         <div
@@ -234,14 +274,14 @@ export default function ProfilesPage() {
             <div style={{ fontWeight: 600, marginBottom: 4 }}>Выбранный профиль</div>
             <div className="muted">
               {active
-                ? `${PROTO_ICON[active.protocol] ?? "•"} ${active.name} — ${active.server}:${active.port} (${transportLabel(active)})`
-                : "Профиль не выбран — добавьте сервер или вставьте ссылку из буфера"}
+                ? `${PROTO_ICON[active.protocol] ?? "•"} ${active.name} — ${active.server}:${active.port} (${transportLabel(active)})${!subscription && activeSubscription ? ` · ${activeSubscription.name}` : ""}`
+                : subscription ? "Выберите сервер этой подписки" : "Профиль не выбран"}
             </div>
           </div>
           <button
-            className={`btn ${connected ? "" : "primary"}`}
+            className={`btn connection-button ${connected ? "" : "primary"}`}
             onClick={() => toggle()}
-            disabled={busy || (!active && !connected)}
+            disabled={busy || (!active && (!!subscription || !connected))}
             title={status === "error" ? "Причина ошибки — под статусом слева и во вкладке «Логи»" : undefined}
           >
             {connected ? "Отключить" : busy ? "Подключение…" : "Подключить"}
@@ -250,13 +290,13 @@ export default function ProfilesPage() {
       </div>
 
       <div style={{ display: "flex", gap: 10, marginBottom: 12 }}>
-        <button className="btn" onClick={() => importDialog.current?.showModal()} disabled={importing}>
+        {!subscription && <button className="btn" onClick={() => importDialog.current?.showModal()} disabled={importing}>
           ＋ Добавить сервер
-        </button>
-        <button className="btn" onClick={pasteFromClipboard} disabled={importing}>
+        </button>}
+        {!subscription && <button className="btn" onClick={pasteFromClipboard} disabled={importing}>
           📋 Вставить из буфера
-        </button>
-        <button className="btn" onClick={pingAll} disabled={pinging || profiles.length === 0}>
+        </button>}
+        <button className="btn" onClick={pingAll} disabled={pinging || visibleProfiles.length === 0}>
           {pinging ? "Пинг…" : "📶 Пинг"}
         </button>
       </div>
@@ -288,48 +328,55 @@ export default function ProfilesPage() {
         </div>
       )}
 
-      {subscriptions.length > 0 && (
+      {subscription && (
+        <div className="card subscription-controls">
+          <div>
+            <label className="subscription-auto">
+              <input type="checkbox" checked={subscription.auto_switch} disabled={savingAuto}
+                onChange={(event) => void setSubscriptionAuto(subscription.id, event.target.checked)} />
+              Auto · смена сервера при потере связи
+            </label>
+            <div className="muted">{subscriptionLabel(subscription, visibleProfiles.length)}</div>
+          </div>
+          <button className="btn" disabled={updating !== null} onClick={() => updateSubscription(subscription.id)}>
+            {updating === subscription.id ? "Обновление…" : "Обновить"}
+          </button>
+          <button className="btn" disabled={updating !== null || savingAuto} onClick={() => removeSubscription(subscription)}>Удалить</button>
+        </div>
+      )}
+
+      {!subscription && subscriptions.length > 0 && (
         <div className="card" style={{ padding: 6, marginBottom: 12 }}>
+          <h2 className="profile-section-title">Подписки</h2>
           {subscriptions.map((s) => (
-            <div
+            <button
               key={s.id}
-              style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 12px" }}
+              className="btn subscription-open"
+              onClick={() => openSubscription(s.id)}
             >
-              <span style={{ width: 20, textAlign: "center" }}>🔗</span>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontWeight: 550 }}>{s.name}</div>
-                <div className="muted" style={{ fontSize: 12 }}>
+              <span className="subscription-open-label">
+                <strong>{s.name}</strong>
+                <span className="muted">
                   {subscriptionLabel(s, profiles.filter((p) => p.subscription === s.id).length)}
-                </div>
-              </div>
-              <button
-                className="btn"
-                style={{ padding: "4px 10px" }}
-                disabled={updating !== null}
-                onClick={() => updateSubscription(s.id)}
-              >
-                {updating === s.id ? "Обновление…" : "Обновить"}
-              </button>
-              <button
-                className="btn"
-                style={{ padding: "4px 10px" }}
-                onClick={() => removeSubscription(s)}
-              >
-                Удалить
-              </button>
-            </div>
+                </span>
+              </span>
+              <span aria-hidden="true">›</span>
+            </button>
           ))}
         </div>
       )}
 
-      {profiles.length > 8 && <input placeholder="Поиск профиля…" value={search} onChange={(e) => setSearch(e.target.value)} />}
-      {profiles.length > 1 && <button className="btn" onClick={() => setSortPing((v) => !v)}>{sortPing ? "Исходный порядок" : "По последнему пингу"}</button>}
+      <h2 className="profile-section-title">{subscription ? "Серверы подписки" : "Мои серверы"}</h2>
+      {visibleProfiles.length > 8 && <input placeholder="Поиск профиля…" value={search} onChange={(e) => setSearch(e.target.value)} />}
+      {visibleProfiles.length > 1 && <button className="btn" onClick={() => setSortPing((v) => !v)}>{sortPing ? "Исходный порядок" : "По последнему пингу"}</button>}
       {pingAt && <div className="muted">Последний пинг · {new Date(pingAt).toLocaleTimeString()}{pinging ? " · обновляю…" : ""}</div>}
-      <div className="card" style={{ padding: profiles.length ? 6 : 18 }}>
-        {profiles.length === 0 ? (
+      <div className="card" style={{ padding: visibleProfiles.length ? 6 : 18 }}>
+        {visibleProfiles.length === 0 ? (
           <div className="placeholder">
-            Список профилей пуст. Скопируйте ссылку подключения или подписки и нажмите «Вставить из буфера».
+            {subscription ? "В подписке пока нет серверов. Попробуйте обновить её." : "Список личных серверов пуст."}
           </div>
+        ) : filtered.length === 0 ? (
+          <div className="placeholder">По этому запросу серверы не найдены.</div>
         ) : (
           filtered.map((p) => {
             const result = pings[p.id];
@@ -384,7 +431,7 @@ export default function ProfilesPage() {
                     : ""}
                 </span>
                 {p.link && <button className="btn" onClick={(e) => { e.stopPropagation(); writeText(p.link!).catch((err) => setNotice(String(err))); }}>Копировать ссылку</button>}
-                <button
+                {!subscription && <button
                   className="btn"
                   style={{ padding: "4px 10px" }}
                   onClick={(e) => {
@@ -393,7 +440,7 @@ export default function ProfilesPage() {
                   }}
                 >
                   Удалить
-                </button>
+                </button>}
               </div>
             );
           })

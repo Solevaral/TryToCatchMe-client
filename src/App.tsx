@@ -192,7 +192,7 @@ export default function App() {
           </div>
         ))}
         <div className="sidebar-footer">
-          <ConnControls healthy={dotClass === "dot ok"} />
+          <ConnControls />
           <div className="conn-pill" role="status">
             <span className={dotClass} />
             <span key={label} className="conn-label">{label}</span>
@@ -257,9 +257,8 @@ function Speed() {
   );
 }
 
-function ConnControls({ healthy }: { healthy: boolean }) {
+function ConnControls() {
   const { connected, busy, toggle, restart } = useConnection();
-  const connectionState = busy ? "busy" : connected ? (healthy ? "online" : "limited") : "idle";
   // The built-in WireGuard tunnel runs separately from the VPN: its own restart button,
   // shown only while it's up (or held off by a watchdog).
   const [wg, setWg] = useState<WgStatus | null>(null);
@@ -288,16 +287,12 @@ function ConnControls({ healthy }: { healthy: boolean }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 10 }}>
       <button
-        className="connection-action"
-        data-state={connectionState}
+        className={`btn connection-button ${connected ? "" : "primary"}`}
+        style={{ width: "100%" }}
         disabled={busy}
         onClick={() => toggle().catch(() => {})}
       >
-        <span className="connection-emblem" aria-hidden="true">
-          <span className="connection-halo" />
-          <span className="connection-bars"><i /><i /><i /><i /></span>
-        </span>
-        <span>{connected ? "Отключить" : busy ? "Подключение…" : "Подключить"}</span>
+        {connected ? "Отключить" : busy ? "Подключение…" : "Подключить"}
       </button>
       <button
         className="btn"

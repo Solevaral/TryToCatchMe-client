@@ -112,10 +112,7 @@ fn vpn_port(app: &AppHandle) -> Option<u16> {
 
 async fn import_subscription(app: &AppHandle, url: &str) -> ImportResult {
     match crate::subscription::fetch(app, url, vpn_port(app)).await {
-        Ok(fetched) => {
-            let auto_switch = app.state::<SettingsStore>().get().auto_switch_on();
-            app.state::<ProfileStore>().apply_subscription(app, url, fetched, auto_switch)
-        }
+        Ok(fetched) => app.state::<ProfileStore>().apply_subscription(app, url, fetched),
         Err(e) => ImportResult::error(format!("не удалось скачать подписку: {e}")),
     }
 }
@@ -123,6 +120,11 @@ async fn import_subscription(app: &AppHandle, url: &str) -> ImportResult {
 #[tauri::command]
 pub fn subscriptions_list(store: State<'_, ProfileStore>) -> Vec<Subscription> {
     store.subscriptions()
+}
+
+#[tauri::command]
+pub fn subscription_set_auto(app: AppHandle, store: State<'_, ProfileStore>, id: String, enabled: bool) -> Result<(), String> {
+    store.set_subscription_auto(&app, &id, enabled)
 }
 
 /// «Обновить»: download the subscription again and replace its servers.

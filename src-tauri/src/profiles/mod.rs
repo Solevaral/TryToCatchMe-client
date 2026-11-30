@@ -36,6 +36,8 @@ pub struct Subscription {
     /// Unix seconds of the last successful update.
     #[serde(default)]
     pub updated_at: u64,
+    #[serde(default)]
+    pub auto_switch: bool,
 }
 
 #[derive(Default)]
@@ -129,7 +131,7 @@ impl ProfileStore {
     /// added. Servers that are still in the list keep their profile id (so the active
     /// profile and services pinned to it survive the update). A download with no
     /// usable servers leaves the old ones in place.
-    pub fn apply_subscription(&self, app: &AppHandle, url: &str, fetched: Fetched, auto_switch: bool) -> ImportResult {
+    pub fn apply_subscription(&self, app: &AppHandle, url: &str, fetched: Fetched) -> ImportResult {
         let (mut parsed, mut errors) = sub::parse_body(&fetched.body);
         if parsed.is_empty() {
             if errors.is_empty() {
@@ -140,12 +142,12 @@ impl ProfileStore {
 
         let result = self.with(app, |g| {
             let active_changed;
-            let sub_id = match g.subscriptions.iter_mut().find(|s| s.url == url) {
+            let (sub_id, auto_switch) = match g.subscriptions.iter_mut().find(|s| s.url == url) {
                 Some(s) => {
                     s.name = fetched.title;
                     s.info = fetched.info;
                     s.updated_at = now();
-                    s.id.clone()
+                    (s.id.clone(), s.auto_switch)
                 }
                 None => {
                     let s = Subscription {
@@ -154,10 +156,11 @@ impl ProfileStore {
                         name: fetched.title,
                         info: fetched.info,
                         updated_at: now(),
+                        auto_switch: false,
                     };
                     let id = s.id.clone();
                     g.subscriptions.push(s);
-                    id
+                    (id, false)
                 }
             };
 
@@ -206,8 +209,10 @@ impl ProfileStore {
                 (None, _) => false,
             };
             if active_now.is_none() {
-                if auto_switch || active_before.is_none() {
+                if active_before.is_none() {
                     g.active = g.profiles.first().map(|p| p.id.clone());
+                } else if auto_switch {
+                    g.active = parsed.first().map(|p| p.id.clone());
                 } else if let Some((_, name)) = &active_before {
                     g.active = None;
                     errors.push(format!("сервер «{name}», выбранный для подключения, пропал из подписки — выберите другой сервер"));
@@ -218,6 +223,14 @@ impl ProfileStore {
         result.unwrap_or_else(ImportResult::error)
     }
 
+    pub fn set_subscription_auto(&self, app: &AppHandle, id: &str, enabled: bool) -> Result<(), String> {
+        self.with(app, |g| {
+            let subscription = g.subscriptions.iter_mut().find(|s| s.id == id).ok_or("Подписка не найдена")?;
+            subscription.auto_switch = enabled;
+            Ok(())
+        })
+    }
+
     /// Remove a subscription together with its servers.
     pub fn remove_subscription(&self, app: &AppHandle, id: &str) -> Result<(), String> {
         self.with(app, |g| {
@@ -225,7 +238,7 @@ impl ProfileStore {
             g.profiles.retain(|p| p.subscription.as_deref() != Some(id));
             let active_ok = g.active.as_ref().is_some_and(|a| g.profiles.iter().any(|p| &p.id == a));
             if !active_ok {
-                g.active = g.profiles.first().map(|p| p.id.clone());
+                g.active = None;
             }
             Ok(())
         })
@@ -235,7 +248,7 @@ impl ProfileStore {
         self.with(app, |g| {
             g.profiles.retain(|p| p.id != id);
             if g.active.as_deref() == Some(id) {
-                g.active = g.profiles.first().map(|p| p.id.clone());
+                g.active = g.profiles.iter().find(|p| p.subscription.is_none()).map(|p| p.id.clone());
             }
             Ok(())
         })
@@ -249,18 +262,18 @@ impl ProfileStore {
         })
     }
 
-    /// The id of the profile after the active one (wrapping). None if < 2 profiles.
-    pub fn next_active_id(&self) -> Option<String> {
-        let g = self.inner.lock();
-        if g.profiles.len() < 2 {
-            return None;
-        }
-        let idx = g
-            .active
-            .as_ref()
-            .and_then(|a| g.profiles.iter().position(|p| &p.id == a))
-            .unwrap_or(0);
-        Some(g.profiles[(idx + 1) % g.profiles.len()].id.clone())
+    pub fn can_fail_over(&self, active: &str, manual_auto: bool) -> bool {
+        next_in_group(&self.inner.lock(), active, manual_auto).is_some()
+    }
+
+    /// Recheck the active server and its subscription under the same lock as the change.
+    pub fn fail_over(&self, app: &AppHandle, active: &str, manual_auto: bool) -> Result<Option<String>, String> {
+        self.with(app, |g| {
+            let Some(next) = next_in_group(g, active, manual_auto) else { return Ok(None) };
+            let name = next.name.clone();
+            g.active = Some(next.id.clone());
+            Ok(Some(name))
+        })
     }
 
     pub fn name_of(&self, id: &str) -> Option<String> {
@@ -320,6 +333,22 @@ impl ProfileStore {
         ob.as_object_mut()?.insert("tag".into(), Value::from("proxy"));
         Some(ob)
     }
+}
+
+fn next_in_group<'a>(state: &'a Persisted, active: &str, manual_auto: bool) -> Option<&'a Profile> {
+    if state.active.as_deref() != Some(active) {
+        return None;
+    }
+    let idx = state.profiles.iter().position(|p| p.id == active)?;
+    let group = &state.profiles[idx].subscription;
+    let enabled = match group {
+        Some(id) => state.subscriptions.iter().any(|sub| &sub.id == id && sub.auto_switch),
+        None => manual_auto,
+    };
+    if !enabled {
+        return None;
+    }
+    state.profiles[idx + 1..].iter().chain(&state.profiles[..idx]).find(|p| &p.subscription == group)
 }
 
 /// Display names and generated tags do not identify a manual outbound.
@@ -405,11 +434,44 @@ mod tests {
     #[test]
     fn failover_wraps_and_requires_an_alternative() {
         let s = store();
-        let profiles = s.list();
-        assert_eq!(s.next_active_id(), Some(profiles[1].id.clone()));
-        s.inner.lock().active = Some(profiles[1].id.clone());
-        assert_eq!(s.next_active_id(), Some(profiles[0].id.clone()));
-        s.inner.lock().profiles.pop();
-        assert!(s.next_active_id().is_none());
+        let mut state = s.inner.lock();
+        let a = state.profiles[0].id.clone();
+        let b = state.profiles[1].id.clone();
+        assert!(next_in_group(&state, &a, false).is_none());
+        assert_eq!(next_in_group(&state, &a, true).map(|p| &p.id), Some(&b));
+        state.active = Some(b.clone());
+        assert!(next_in_group(&state, &a, true).is_none());
+        assert_eq!(next_in_group(&state, &b, true).map(|p| &p.id), Some(&a));
+        state.profiles.remove(0);
+        assert!(next_in_group(&state, &b, true).is_none());
+    }
+
+    #[test]
+    fn subscription_failover_is_opt_in_and_stays_in_the_same_group() {
+        let mut state: Persisted = serde_json::from_value(serde_json::json!({
+            "profiles": [],
+            "active": "liberty-1",
+            "subscriptions": [
+                {"id":"liberty","url":"https://liberty.invalid","name":"Liberty"},
+                {"id":"other","url":"https://other.invalid","name":"Other","auto_switch":true}
+            ]
+        })).unwrap();
+        let sample = store().list().remove(0);
+        for (id, group) in [("liberty-1", Some("liberty")), ("other-1", Some("other")), ("personal", None), ("liberty-2", Some("liberty"))] {
+            let mut profile = sample.clone();
+            profile.id = id.into();
+            profile.subscription = group.map(str::to_owned);
+            state.profiles.push(profile);
+        }
+        assert!(!state.subscriptions[0].auto_switch);
+        assert!(next_in_group(&state, "liberty-1", true).is_none());
+        state.subscriptions[0].auto_switch = true;
+        assert_eq!(next_in_group(&state, "liberty-1", false).unwrap().id, "liberty-2");
+        state.active = Some("liberty-2".into());
+        assert_eq!(next_in_group(&state, "liberty-2", false).unwrap().id, "liberty-1");
+        state.profiles.remove(0);
+        assert!(next_in_group(&state, "liberty-2", true).is_none());
+        state.active = Some("personal".into());
+        assert!(next_in_group(&state, "personal", true).is_none());
     }
 }

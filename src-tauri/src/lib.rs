@@ -130,6 +130,7 @@ pub fn run() {
             commands::profiles_active,
             commands::profiles_import,
             commands::subscriptions_list,
+            commands::subscription_set_auto,
             commands::subscription_update,
             commands::subscription_remove,
             commands::profiles_remove,

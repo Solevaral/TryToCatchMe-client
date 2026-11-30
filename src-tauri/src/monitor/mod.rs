@@ -206,6 +206,7 @@ fn watch(app: &AppHandle) {
 
 fn run_loop(app: AppHandle, stop: Arc<AtomicBool>) {
     let mut fails: u32 = 0;
+    let mut failed_profile = None;
     let mut tick: u64 = 0;
     let mut strikes = Strikes::default();
     loop {
@@ -245,47 +246,55 @@ fn run_loop(app: AppHandle, stop: Arc<AtomicBool>) {
         if !app.state::<CoreState>().vpn_connected() {
             continue;
         }
+        let profiles = app.state::<ProfileStore>();
+        let Some(active) = profiles.active_id() else { continue };
         let ok = crate::diag::clash_delay("http://www.gstatic.com/generate_204", 5000).is_some();
         if stop.load(Ordering::SeqCst) { return; }
         core.record_health(&app, ok);
-        if ok {
+        let manual_auto = app.state::<SettingsStore>().get().auto_switch_on();
+        let enabled = profiles.can_fail_over(&active, manual_auto);
+        if ok || !enabled {
             fails = 0;
+            failed_profile = None;
             continue;
         }
 
-        if !app.state::<SettingsStore>().get().auto_switch_on() { fails = 0; continue; }
+        if failed_profile.as_ref() != Some(&active) {
+            fails = 0;
+            failed_profile = Some(active.clone());
+        }
         fails += 1;
-        if !failover_due(stop.load(Ordering::SeqCst), app.state::<SettingsStore>().get().auto_switch_on(), fails) {
+        if !failover_due(stop.load(Ordering::SeqCst), enabled, fails) {
             continue;
         }
         fails = 0;
 
         // Rotate to the next profile and restart the tunnel.
-        // Held through set_active + restart (re-entrant); re-check cancellation under it so
+        // Held through profile change and restart (re-entrant); re-check cancellation so
         // a monitor stopped by the user's Disconnect never restarts the core.
         let _operation = core.op.lock();
         if stop.load(Ordering::SeqCst) || !core.vpn_connected() { return; }
-        let profiles = app.state::<ProfileStore>();
-        if let Some(next) = profiles.next_active_id() {
-            let name = profiles.name_of(&next).unwrap_or_else(|| next.clone());
-            // Только в журнал: экспериментальная функция, без уведомлений.
-            let _ = app.emit("app://log", format!("Автопереключение: активный профиль недоступен, переключаюсь на «{name}»"));
-            if let Err(e) = profiles.set_active(&app, Some(next)) {
+        let manual_auto = app.state::<SettingsStore>().get().auto_switch_on();
+        let name = match profiles.fail_over(&app, &active, manual_auto) {
+            Ok(Some(name)) => name,
+            Ok(None) => continue,
+            Err(e) => {
                 let _ = app.emit("app://error", e);
                 continue;
             }
-            app.state::<ClashStreams>().stop();
-            match app.state::<CoreState>().restart(&app) {
-                Ok(()) => {
-                    app.state::<ClashStreams>().start(app.clone());
-                    crate::tray::set_state(&app, "connected");
-                    let _ = app.emit("vpn://state", "connected".to_string());
-                }
-                Err(e) => {
-                    crate::tray::set_state(&app, "error");
-                    let _ = app.emit("vpn://state", "error".to_string());
-                    let _ = app.emit("app://error", format!("Не удалось переключиться на «{name}»: {e}"));
-                }
+        };
+        let _ = app.emit("app://log", format!("Автопереключение: активный профиль недоступен, переключаюсь на «{name}»"));
+        app.state::<ClashStreams>().stop();
+        match core.restart(&app) {
+            Ok(()) => {
+                app.state::<ClashStreams>().start(app.clone());
+                crate::tray::set_state(&app, "connected");
+                let _ = app.emit("vpn://state", "connected".to_string());
+            }
+            Err(e) => {
+                crate::tray::set_state(&app, "error");
+                let _ = app.emit("vpn://state", "error".to_string());
+                let _ = app.emit("app://error", format!("Не удалось переключиться на «{name}»: {e}"));
             }
         }
     }

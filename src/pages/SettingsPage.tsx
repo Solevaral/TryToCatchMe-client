@@ -16,6 +16,8 @@ import { useAppStore } from "../store/appStore";
 const IS_LINUX = navigator.userAgent.includes("Linux");
 
 export default function SettingsPage() {
+  const animations = useAppStore((s) => s.animations);
+  const setAnimations = useAppStore((s) => s.setAnimations);
   const [version, setVersion] = useState<string>("…");
   const [autostart, setAutostart] = useState<boolean | null>(null);
   const [hosted, setHosted] = useState(false);
@@ -105,6 +107,14 @@ export default function SettingsPage() {
   return (
     <div>
       <h1 className="page-title">Настройки</h1>
+
+      <div className="card" style={{ marginBottom: 18 }}>
+        <div style={{ fontWeight: 600, marginBottom: 10 }}>Интерфейс</div>
+        <label style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <input type="checkbox" checked={animations} onChange={(event) => setAnimations(event.target.checked)} />
+          Анимации интерфейса
+        </label>
+      </div>
 
       <div className="card" style={{ marginBottom: 18 }}>
         <div style={{ fontWeight: 600, marginBottom: 10 }}>Запуск</div>

@@ -1,5 +1,15 @@
 import { create } from "zustand";
 
+const ANIMATIONS_KEY = "ttcm.ui.animations";
+
+function initialAnimations(): boolean {
+  try {
+    return localStorage.getItem(ANIMATIONS_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
 export type ConnStatus = "disconnected" | "connecting" | "connected" | "error";
 
 export type Page =
@@ -11,6 +21,8 @@ export type Page =
   | "settings";
 
 interface AppState {
+  animations: boolean;
+  setAnimations: (enabled: boolean) => void;
   diagnosticsRequested: boolean;
   requestDiagnostics: () => void;
   consumeDiagnostics: () => void;
@@ -39,6 +51,15 @@ interface AppState {
 }
 
 export const useAppStore = create<AppState>((set) => ({
+  animations: initialAnimations(),
+  setAnimations: (animations) => {
+    set({ animations });
+    try {
+      localStorage.setItem(ANIMATIONS_KEY, animations ? "on" : "off");
+    } catch {
+      // The preference still applies for this session if storage is unavailable.
+    }
+  },
   diagnosticsRequested: false,
   requestDiagnostics: () => set({ diagnosticsRequested: true }),
   consumeDiagnostics: () => set({ diagnosticsRequested: false }),

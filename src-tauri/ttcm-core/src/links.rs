@@ -29,7 +29,7 @@ pub struct Profile {
 }
 
 impl Profile {
-    fn new(name: String, protocol: &str, server: String, port: u16, outbound: Value) -> Self {
+    pub(crate) fn new(name: String, protocol: &str, server: String, port: u16, outbound: Value) -> Self {
         Profile {
             id: uuid::Uuid::new_v4().to_string(),
             name,
@@ -48,25 +48,16 @@ impl Profile {
 pub fn parse_many(text: &str) -> (Vec<Profile>, Vec<String>) {
     let mut profiles = Vec::new();
     let mut errors = Vec::new();
-    for link in extract_links(text) {
+    for (index, link) in extract_links(text).into_iter().enumerate() {
         match parse_link(&link) {
             Ok(p) => profiles.push(p),
-            Err(e) => errors.push(format!("{}: {e}", short(&link))),
+            Err(e) => errors.push(format!("ссылка {}: {e}", index + 1)),
         }
     }
     if profiles.is_empty() && errors.is_empty() {
         errors.push("No connection links found in the text".to_string());
     }
     (profiles, errors)
-}
-
-fn short(link: &str) -> String {
-    let l = link.trim();
-    if l.len() > 40 {
-        format!("{}…", l.chars().take(40).collect::<String>())
-    } else {
-        l.to_string()
-    }
 }
 
 /// Pull individual links out of raw text; decode a base64 subscription blob if needed.
@@ -103,12 +94,53 @@ fn parse_scheme(raw: &str) -> Result<Profile, String> {
         Some("ss") => parse_ss(raw),
         Some("trojan") => parse_trojan(raw),
         Some("hysteria2") | Some("hy2") => parse_hysteria2(raw),
+        Some("tuic") => parse_tls_password(raw, "tuic"),
+        Some("anytls") => parse_tls_password(raw, "anytls"),
         Some("wireguard") | Some("wg") => Err(
             "WireGuard share links are not standardized; import via config file (planned)".into(),
         ),
-        Some(other) => Err(format!("Unsupported scheme: {other}")),
+        Some(_) => Err("неподдерживаемый протокол ссылки".into()),
         None => Err("Not a connection link".into()),
     }
+}
+
+fn parse_tls_password(raw: &str, protocol: &str) -> Result<Profile, String> {
+    let url = Url::parse(raw).map_err(|_| "некорректная ссылка")?;
+    let server = url_server(&url)?;
+    let port = url.port().filter(|port| *port > 0).ok_or("некорректный порт")?;
+    let q = query_map(&url);
+    let mut tls = build_tls(&q, &server, false);
+    if protocol == "tuic" {
+        tls.as_object_mut().expect("build_tls returns an object").remove("utls");
+    }
+    let (user, password) = if protocol == "tuic" {
+        let uuid = uuid::Uuid::parse_str(&pct(url.username())).map_err(|_| "некорректный UUID TUIC")?;
+        (Some(uuid), url.password().map(pct).unwrap_or_default())
+    } else {
+        (None, pct(url.username()))
+    };
+    if password.is_empty() {
+        return Err("отсутствует пароль сервера".into());
+    }
+    let mut outbound = json!({
+        "type": protocol, "server": server, "server_port": port, "password": password, "tls": tls,
+    });
+    if let Some(uuid) = user {
+        outbound["uuid"] = json!(uuid.to_string());
+        for key in ["congestion_control", "udp_relay_mode"] {
+            if let Some(value) = q.get(key) {
+                let supported = match key {
+                    "congestion_control" => matches!(value.as_str(), "cubic" | "new_reno" | "bbr"),
+                    _ => matches!(value.as_str(), "native" | "quic"),
+                };
+                if !supported {
+                    return Err(format!("неподдерживаемый параметр TUIC: {key}"));
+                }
+                outbound[key] = json!(value);
+            }
+        }
+    }
+    Ok(Profile::new(frag_name(&url, &server), protocol, server, port, outbound))
 }
 
 // ---------------------------------------------------------------------------
@@ -366,7 +398,7 @@ fn url_server(url: &Url) -> Result<String, String> {
     Ok(host.trim_start_matches('[').trim_end_matches(']').to_string())
 }
 
-fn build_tls(q: &HashMap<String, String>, server: &str, reality: bool) -> Value {
+pub(crate) fn build_tls(q: &HashMap<String, String>, server: &str, reality: bool) -> Value {
     let sni = q
         .get("sni")
         .filter(|s| !s.is_empty())
@@ -399,7 +431,7 @@ fn build_tls(q: &HashMap<String, String>, server: &str, reality: bool) -> Value 
 /// Map a share-link transport to a sing-box transport. Plain TCP => `Ok(None)`.
 /// Transports the sing-box core can't speak (e.g. Xray's xhttp) are an error, so
 /// the user sees why instead of getting a silently broken TCP profile.
-fn build_transport(q: &HashMap<String, String>, server: &str) -> Result<Option<Value>, String> {
+pub(crate) fn build_transport(q: &HashMap<String, String>, server: &str) -> Result<Option<Value>, String> {
     let net = q.get("type").map(|s| s.as_str()).unwrap_or("tcp");
     let host_hdr = q.get("host").filter(|s| !s.is_empty()).cloned();
     let path = q.get("path").cloned().unwrap_or_else(|| "/".to_string());
@@ -448,7 +480,7 @@ fn unsupported_transport(net: &str) -> String {
 }
 
 /// gRPC over TLS needs the h2 ALPN; add it when the link didn't specify one.
-fn ensure_grpc_alpn(ob: &mut Value, q: &HashMap<String, String>) {
+pub(crate) fn ensure_grpc_alpn(ob: &mut Value, q: &HashMap<String, String>) {
     if q.get("type").map(|s| s.as_str()) == Some("grpc") {
         if let Some(tls) = ob.get_mut("tls") {
             if tls.get("alpn").is_none() {
@@ -489,7 +521,7 @@ fn num_field(v: &Value) -> Option<u64> {
 }
 
 /// Try several base64 alphabets/paddings.
-fn b64_decode(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn b64_decode(s: &str) -> Option<Vec<u8>> {
     let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
     STANDARD

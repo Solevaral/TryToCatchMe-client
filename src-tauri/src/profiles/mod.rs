@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::links::{self, Profile};
+use crate::links::Profile;
+#[cfg(test)]
+use crate::links;
 use crate::subscription::Fetched;
 use ttcm_core::subscription::{self as sub, SubInfo};
 
@@ -100,7 +102,10 @@ impl ProfileStore {
 
     /// Parse text (links or subscription) and add the resulting profiles.
     pub fn import(&self, app: &AppHandle, text: &str) -> ImportResult {
-        let (parsed, errors) = links::parse_many(text);
+        let (parsed, errors) = sub::parse_body(text);
+        if parsed.is_empty() {
+            return ImportResult { skipped_duplicates: 0, added: Vec::new(), errors, active_changed: false };
+        }
         let result = self.with(app, |g| {
             let (added, skipped_duplicates) = append_manual(&mut g.profiles, parsed);
             if g.active.is_none() {
@@ -164,10 +169,11 @@ impl ProfileStore {
                 .collect();
             for p in &mut parsed {
                 p.subscription = Some(sub_id.clone());
-                // Same link first, then same name (the key/params may have rotated).
+                // Match the same endpoint before falling back to the display name.
                 let reuse = old
                     .iter()
                     .position(|o| o.link.is_some() && o.link == p.link)
+                    .or_else(|| old.iter().position(|o| same_outbound(&o.outbound, &p.outbound)))
                     .or_else(|| old.iter().position(|o| o.name == p.name));
                 if let Some(i) = reuse {
                     p.id = old.remove(i).id;

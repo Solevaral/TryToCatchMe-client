@@ -20,6 +20,153 @@
   font-size: 14px;
 }
 
+/* Short connection feedback and navigation transitions. */
+.sidebar {
+  min-height: 0;
+  overflow-y: auto;
+}
+.nav-item,
+button.btn {
+  transition: background-color 170ms ease, border-color 170ms ease, color 170ms ease, transform 160ms ease;
+}
+button.btn:not(:disabled):active {
+  transform: translateY(1px);
+}
+.connection-action {
+  --signal: var(--accent);
+  display: grid;
+  justify-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 10px 4px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-0);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.connection-action:disabled {
+  cursor: progress;
+}
+.connection-action[data-state="online"] { --signal: var(--ok); }
+.connection-action[data-state="limited"] { --signal: var(--warn); }
+.connection-emblem {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 57px;
+  height: 57px;
+  color: var(--signal);
+  isolation: isolate;
+  border: 1px solid color-mix(in srgb, var(--signal) 38%, var(--border));
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 28%, var(--bg-3), var(--bg-2) 75%);
+  transition: border-color 260ms ease, color 260ms ease, transform 200ms ease;
+}
+.connection-halo {
+  position: absolute;
+  inset: -15px;
+  z-index: -1;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 13% 39%, currentColor 0 1px, transparent 2px),
+    radial-gradient(circle at 80% 18%, currentColor 0 1px, transparent 2px),
+    radial-gradient(circle at 87% 69%, currentColor 0 1px, transparent 2px),
+    radial-gradient(circle at 29% 84%, currentColor 0 1px, transparent 2px),
+    radial-gradient(circle, transparent 37%, currentColor 48%, transparent 68%);
+  opacity: 0.12;
+  transform: scale(0.94);
+  transition: opacity 300ms ease, transform 300ms ease;
+}
+.connection-action:not(:disabled):hover .connection-emblem { transform: translateY(-2px); }
+.connection-action:not(:disabled):active .connection-emblem { transform: scale(0.96); }
+.connection-action:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.connection-action[data-state="online"] .connection-halo {
+  opacity: 0.25;
+  transform: scale(1);
+  animation: connection-settle 1000ms ease-out both;
+}
+.connection-action[data-state="busy"] .connection-halo {
+  animation: connection-wait 1800ms ease-in-out infinite alternate;
+}
+.connection-bars {
+  height: 24px;
+  display: flex;
+  align-items: end;
+  gap: 3px;
+}
+.connection-bars i {
+  width: 5px;
+  height: 34%;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.6;
+  transform-origin: bottom;
+}
+.connection-bars i:nth-child(2) { height: 56%; }
+.connection-bars i:nth-child(3) { height: 78%; }
+.connection-bars i:nth-child(4) { height: 100%; }
+.connection-action[data-state="online"] .connection-bars i {
+  opacity: 1;
+  animation: connection-bars-in 480ms cubic-bezier(.18, .8, .25, 1) both;
+}
+.connection-action[data-state="online"] .connection-bars i:nth-child(2) { animation-delay: 45ms; }
+.connection-action[data-state="online"] .connection-bars i:nth-child(3) { animation-delay: 90ms; }
+.connection-action[data-state="online"] .connection-bars i:nth-child(4) { animation-delay: 135ms; }
+.page-enter { animation: page-enter 210ms ease-out both; }
+.conn-label { animation: page-enter 200ms ease-out both; }
+.conn-pill .dot { flex: 0 0 9px; }
+
+.import-dialog {
+  width: min(530px, calc(100vw - 32px));
+  color: var(--text-0);
+  animation: page-enter 200ms ease-out both;
+}
+.import-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+.import-dialog textarea {
+  width: 100%;
+  min-height: 120px;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--bg-0);
+  color: var(--text-0);
+  font: inherit;
+}
+.import-dialog label { display: block; margin-bottom: 10px; }
+.import-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+@keyframes connection-settle {
+  from { opacity: 0.12; transform: scale(0.86); }
+  45% { opacity: 0.33; transform: scale(1.05); }
+  to { opacity: 0.25; transform: scale(1); }
+}
+@keyframes connection-wait {
+  from { opacity: 0.12; transform: scale(0.94); }
+  to { opacity: 0.28; transform: scale(1.04); }
+}
+@keyframes connection-bars-in {
+  from { transform: scaleY(0.55); opacity: 0.62; }
+  to { transform: scaleY(1); opacity: 1; }
+}
+@keyframes page-enter {
+  from { opacity: 0.72; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.app[data-motion="off"] :is(.nav-item, button.btn, .connection-emblem, .connection-halo, .connection-bars i, .page-enter, .conn-label, .import-dialog) {
+  animation: none;
+  transition: none;
+}
+.app[data-motion="off"] button.btn:not(:disabled):active,
+.app[data-motion="off"] .connection-action:not(:disabled):is(:hover, :active) .connection-emblem {
+  transform: none;
+}
+
 * {
   box-sizing: border-box;
 }

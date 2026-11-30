@@ -13,6 +13,9 @@ pub fn build_test_config(outbounds: &[Value], uplink: Option<&str>, clash_port: 
         "type": "direct", "tag": "direct", "domain_resolver": "dns-direct"
     })];
     for (i, outbound) in outbounds.iter().enumerate() {
+        if !outbound.is_object() {
+            continue;
+        }
         let mut outbound = outbound.clone();
         outbound["tag"] = json!(test_tag(i));
         outbound["domain_resolver"] = json!("dns-direct");
@@ -80,9 +83,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "BUG: non-object outbound from saved profiles panics in config generation"]
     fn malformed_saved_outbound_does_not_panic() {
-        let _ = build_test_config(&[json!(42)], None, 29090);
+        let config = build_test_config(&[json!(42), json!({"type": "trojan"})], None, 29090);
+        assert_eq!(config["outbounds"].as_array().unwrap().len(), 2);
+        assert_eq!(config["outbounds"][1]["tag"], "t1");
     }
 
     #[test]

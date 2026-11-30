@@ -7,28 +7,15 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  # Create the release once up front so the build jobs don't race to create it.
-  release:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: "TryToCatchMe ${{ github.ref_name }}"
-          body: |
-            Downloads:
-            - Windows: **TryToCatchMe_..._x64-setup.exe** — installer (bundles the sing-box core + Wintun).
-            - Windows: **TryToCatchMe_..._x64-AllInOne.zip** — no installer: the exe with the core, used by the All in One launcher.
-            - Linux: **TryToCatchMe_..._amd64.AppImage** — portable (`chmod +x` and run).
-          draft: false
-          # v1.4.0-dev.1 and the like: a pre-release, never "Latest".
-          prerelease: ${{ contains(github.ref_name, '-') }}
-
   build:
-    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix:
@@ -68,6 +55,14 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Check source and release version
+        shell: bash
+        run: |
+          test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+          test "v$(node -p 'require("./src-tauri/tauri.conf.json").version')" = "$GITHUB_REF_NAME"
+          npx tsc --noEmit -p .
+          cargo test --locked --manifest-path src-tauri/Cargo.toml -p ttcm-core
+
       - name: Fetch sing-box core (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
@@ -77,15 +72,10 @@ jobs:
         if: matrix.os == 'ubuntu-22.04'
         run: bash ./scripts/fetch-core.sh
 
-      - name: Build and upload (Windows)
+      - name: Build (Windows)
         if: matrix.os == 'windows-latest'
         uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "TryToCatchMe ${{ github.ref_name }}"
-          prerelease: ${{ contains(github.ref_name, '-') }}
           args: --bundles ${{ matrix.bundles }}
 
       # Zip for the All in One launcher (unpacked into modules/TryToCatchMe): the exe with the core next to it
@@ -101,14 +91,17 @@ jobs:
           Copy-Item src-tauri/binaries/sing-box.exe, src-tauri/binaries/wintun.dll "$dir/binaries/"
           Compress-Archive -Path "$dir/*" -DestinationPath "TryToCatchMe_${version}_x64-AllInOne.zip"
 
-      - name: Upload All in One zip (Windows)
+      - name: Stage Windows packages
         if: matrix.os == 'windows-latest'
-        uses: softprops/action-gh-release@v2
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ github.ref_name }}
-          files: TryToCatchMe_*_x64-AllInOne.zip
+          name: windows-packages
+          if-no-files-found: error
+          path: |
+            TryToCatchMe_*_x64-AllInOne.zip
+            src-tauri/target/release/bundle/nsis/*-setup.exe
 
-      # Linux: build only, then strip host-only libs from the AppImage before uploading.
+      # Strip host-only libraries before staging the AppImage.
       - name: Build (Linux)
         if: matrix.os == 'ubuntu-22.04'
         uses: tauri-apps/tauri-action@v0
@@ -122,9 +115,53 @@ jobs:
             bash ./scripts/fix-appimage.sh "$f"
           done
 
-      - name: Upload (Linux)
+      - name: Stage Linux package
         if: matrix.os == 'ubuntu-22.04'
-        uses: softprops/action-gh-release@v2
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ github.ref_name }}
-          files: src-tauri/target/release/bundle/appimage/*.AppImage
+          name: linux-package
+          if-no-files-found: error
+          path: src-tauri/target/release/bundle/appimage/*.AppImage
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+      - name: Verify all packages and publish together
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          zip="$(find packages/windows-packages -name "TryToCatchMe_${version}_x64-AllInOne.zip")"
+          installer="$(find packages/windows-packages -name "TryToCatchMe_${version}_x64-setup.exe")"
+          appimage="$(find packages/linux-package -name "TryToCatchMe_${version}_amd64.AppImage")"
+          test -s "$zip" && test -s "$installer" && test -s "$appimage"
+          unzip -tq "$zip"
+          for file in TryToCatchMe.exe binaries/sing-box.exe binaries/wintun.dll; do
+            unzip -l "$zip" "$file" >/dev/null
+          done
+
+          if release="$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [[ "$release" != true ]]; then
+              echo "Release $tag is already published."
+              exit 0
+            fi
+          else
+            flags=()
+            if [[ "$tag" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$tag" --verify-tag --draft "${flags[@]}" \
+              --title "TryToCatchMe $tag" --generate-notes
+          fi
+          gh release upload "$tag" "$zip" "$installer" "$appimage" --clobber
+          flags=(--latest=true)
+          if [[ "$tag" == *-* ]]; then flags=(--latest=false); fi
+          gh release edit "$tag" --draft=false "${flags[@]}"

@@ -65,6 +65,10 @@ export default function ProfilesPage() {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const selecting = useRef(false);
+  const importDialog = useRef<HTMLDialogElement>(null);
+  const [importDraft, setImportDraft] = useState("");
+  const [importing, setImporting] = useState(false);
+  const importPending = useRef(false);
   const [updating, setUpdating] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string>("");
@@ -129,15 +133,21 @@ export default function ProfilesPage() {
   useFreshData(async () => { await refresh().catch((e) => setNotice(String(e))); }, ["profiles://changed"]);
 
   async function importText(text: string) {
+    if (importPending.current) return;
     if (!text || !text.trim()) {
       setNotice("Буфер обмена пуст или не содержит ссылок");
       return;
     }
+    importPending.current = true;
+    setImporting(true);
+    setNotice("Импортирую профили…");
     try {
-      if (/^\s*https?:\/\/\S+\s*$/.test(text)) setNotice("Скачиваю подписку…");
       await report(await profilesImport(text));
     } catch (e) {
       setNotice(String(e));
+    } finally {
+      importPending.current = false;
+      setImporting(false);
     }
   }
 
@@ -174,12 +184,6 @@ export default function ProfilesPage() {
     }
   }
 
-  async function addManual() {
-    const text = window.prompt(
-      "Вставьте ссылку подключения (vless:// vmess:// ss:// trojan:// hysteria2://) или ссылку на подписку (https://…):",
-    );
-    if (text) await importText(text);
-  }
 
   async function selectActive(id: string) {
     if (id === activeId || busy || selecting.current) return;
@@ -246,16 +250,31 @@ export default function ProfilesPage() {
       </div>
 
       <div style={{ display: "flex", gap: 10, marginBottom: 12 }}>
-        <button className="btn" onClick={addManual}>
+        <button className="btn" onClick={() => importDialog.current?.showModal()} disabled={importing}>
           ＋ Добавить сервер
         </button>
-        <button className="btn" onClick={pasteFromClipboard}>
-          📋 Вставить ссылку из буфера
+        <button className="btn" onClick={pasteFromClipboard} disabled={importing}>
+          📋 Вставить из буфера
         </button>
         <button className="btn" onClick={pingAll} disabled={pinging || profiles.length === 0}>
           {pinging ? "Пинг…" : "📶 Пинг"}
         </button>
       </div>
+
+      <dialog ref={importDialog} className="card import-dialog" aria-labelledby="import-label" onClose={() => setImportDraft("")}>
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          importDialog.current?.close();
+          void importText(importDraft);
+        }}>
+          <label htmlFor="import-text" id="import-label">Ссылка на сервер, подписка или конфиг</label>
+          <textarea id="import-text" autoFocus value={importDraft} onChange={(event) => setImportDraft(event.target.value)} spellCheck={false} />
+          <div className="import-actions">
+            <button type="button" className="btn" onClick={() => importDialog.current?.close()}>Отмена</button>
+            <button type="submit" className="btn primary" disabled={!importDraft.trim() || importing}>Импортировать</button>
+          </div>
+        </form>
+      </dialog>
 
       {pinging && (
         <div className="muted" style={{ marginBottom: 12, fontSize: 13 }}>

@@ -49,6 +49,7 @@ function fmtSpeed(bytesPerSec: number): string {
 export default function App() {
   // Narrow selectors: a traffic tick (once a second) must not re-render the page.
   const page = useAppStore((s) => s.page);
+  const animations = useAppStore((s) => s.animations);
   const setPage = useAppStore((s) => s.setPage);
   const status = useAppStore((s) => s.status);
   const setStatus = useAppStore((s) => s.setStatus);
@@ -172,9 +173,10 @@ export default function App() {
       : status === "connecting"
       ? "dot warn"
       : "dot";
+  const label = connectionLabel(status, core);
 
   return (
-    <div className="app">
+    <div className="app" data-motion={animations ? "on" : "off"}>
       <aside className="sidebar">
         <div className="brand">
           Try<span>ToCatch</span>Me
@@ -190,10 +192,10 @@ export default function App() {
           </div>
         ))}
         <div className="sidebar-footer">
-          <ConnControls />
-          <div className="conn-pill">
+          <ConnControls healthy={dotClass === "dot ok"} />
+          <div className="conn-pill" role="status">
             <span className={dotClass} />
-            <span>{connectionLabel(status, core)}</span>
+            <span key={label} className="conn-label">{label}</span>
           </div>
           {status === "error" && lastError && (
             <div
@@ -255,8 +257,9 @@ function Speed() {
   );
 }
 
-function ConnControls() {
+function ConnControls({ healthy }: { healthy: boolean }) {
   const { connected, busy, toggle, restart } = useConnection();
+  const connectionState = busy ? "busy" : connected ? (healthy ? "online" : "limited") : "idle";
   // The built-in WireGuard tunnel runs separately from the VPN: its own restart button,
   // shown only while it's up (or held off by a watchdog).
   const [wg, setWg] = useState<WgStatus | null>(null);
@@ -285,12 +288,16 @@ function ConnControls() {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 10 }}>
       <button
-        className={`btn ${connected ? "" : "primary"}`}
-        style={{ width: "100%" }}
+        className="connection-action"
+        data-state={connectionState}
         disabled={busy}
         onClick={() => toggle().catch(() => {})}
       >
-        {connected ? "Отключить" : busy ? "Подключение…" : "Подключить"}
+        <span className="connection-emblem" aria-hidden="true">
+          <span className="connection-halo" />
+          <span className="connection-bars"><i /><i /><i /><i /></span>
+        </span>
+        <span>{connected ? "Отключить" : busy ? "Подключение…" : "Подключить"}</span>
       </button>
       <button
         className="btn"
@@ -326,12 +333,14 @@ function MainContent({ page }: { page: Page }) {
   return (
     <main className="content">
       <ErrorBanner text={error} dismiss={() => useAppStore.getState().setLastError(null)} />
-      {page === "profiles" && <ProfilesPage />}
-      {page === "routing" && <RoutingPage />}
-      {page === "wireguard" && <WireGuardPage />}
-      {page === "diagnostics" && <DiagnosticsPage />}
-      {page === "logs" && <LogsPage />}
-      {page === "settings" && <SettingsPage />}
+      <div key={page} className="page-enter">
+        {page === "profiles" && <ProfilesPage />}
+        {page === "routing" && <RoutingPage />}
+        {page === "wireguard" && <WireGuardPage />}
+        {page === "diagnostics" && <DiagnosticsPage />}
+        {page === "logs" && <LogsPage />}
+        {page === "settings" && <SettingsPage />}
+      </div>
     </main>
   );
 }

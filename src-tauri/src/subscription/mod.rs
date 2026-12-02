@@ -13,6 +13,8 @@ use ttcm_core::subscription::{self, SubInfo};
 
 /// Больше — не список ссылок (или злонамеренный ответ): не скачиваем дальше.
 const MAX_BODY: usize = 8 * 1024 * 1024;
+const LIBERTY_HOST: &str = "sub.conn-liberty.net";
+const SING_BOX_USER_AGENT: &str = "sing-box/1.14";
 
 pub struct Fetched {
     pub body: String,
@@ -49,6 +51,26 @@ fn os_name() -> &'static str {
 }
 
 async fn fetch_once(app: &AppHandle, url: &str, proxy: Option<&str>) -> Result<Fetched, String> {
+    // Liberty's default Xray response uses different connection parameters and groups.
+    // Request its native sing-box profile, falling back to the regular client on failure.
+    if reqwest::Url::parse(url)
+        .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some(LIBERTY_HOST))
+    {
+        match fetch_with_agent(app, url, proxy, SING_BOX_USER_AGENT).await {
+            Ok(fetched) if !subscription::parse_body(&fetched.body).0.is_empty() => return Ok(fetched),
+            _ => {}
+        }
+    }
+    let user_agent = concat!("TryToCatchMe/", env!("CARGO_PKG_VERSION"));
+    fetch_with_agent(app, url, proxy, user_agent).await
+}
+
+async fn fetch_with_agent(
+    app: &AppHandle,
+    url: &str,
+    proxy: Option<&str>,
+    user_agent: &str,
+) -> Result<Fetched, String> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
@@ -60,7 +82,7 @@ async fn fetch_once(app: &AppHandle, url: &str, proxy: Option<&str>) -> Result<F
     let client = builder.build().map_err(|e| e.to_string())?;
     let resp = client
         .get(url)
-        .header("User-Agent", format!("TryToCatchMe/{}", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", user_agent)
         .header("Accept", "*/*")
         .header("x-hwid", hwid(app))
         .header("x-device-os", os_name())

@@ -36,7 +36,8 @@ pub fn build_test_config(outbounds: &[Value], uplink: Option<&str>, clash_port: 
         "log": { "level": "warn" },
         "dns": {
             "servers": [{
-                "type": "udp", "tag": "dns-direct", "server": "77.88.8.8"
+                "type": "https", "tag": "dns-direct", "server": "1.1.1.1",
+                "tls": { "enabled": true, "server_name": "cloudflare-dns.com" }
             }],
             "strategy": "ipv4_only"
         },
@@ -127,7 +128,10 @@ mod tests {
         assert_eq!(
             config["dns"],
             json!({
-                "servers": [{"type": "udp", "tag": "dns-direct", "server": "77.88.8.8"}],
+                "servers": [{
+                    "type": "https", "tag": "dns-direct", "server": "1.1.1.1",
+                    "tls": { "enabled": true, "server_name": "cloudflare-dns.com" }
+                }],
                 "strategy": "ipv4_only"
             })
         );

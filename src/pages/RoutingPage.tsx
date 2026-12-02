@@ -14,9 +14,11 @@ import {
   isAdmin,
   relaunchAdmin,
   profilesList,
+  recommendServiceServer,
   type Profile,
   type RoutingConfig,
   type Service,
+  type ServiceRecommendation,
   type RuleAction,
   type Settings,
 } from "../api/backend";
@@ -29,6 +31,7 @@ const ACTION_LABEL: Record<RuleAction, string> = {
   direct: "напрямую",
   block: "блок",
 };
+const RECOMMEND_SERVER = "__recommend_server__";
 
 export default function RoutingPage() {
   const status = useAppStore((s) => s.status);
@@ -46,6 +49,12 @@ export default function RoutingPage() {
   const [savingUi, setSavingUi] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncResult, setSyncResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testingService, setTestingService] = useState<string | null>(null);
+  const [serverSuggestion, setServerSuggestion] = useState<{
+    serviceId: string;
+    result?: ServiceRecommendation;
+    error?: string;
+  } | null>(null);
 
   async function reload() {
     const snap = await routingGet();
@@ -95,11 +104,11 @@ export default function RoutingPage() {
   }
 
   async function persist(next: RoutingConfig) {
-    if (saving.current) return;
+    if (saving.current) return false;
     saving.current = true;
     setSavingUi(true);
-    try { await routingSetConfig(next); setConfig(next); }
-    catch (e) { useAppStore.getState().setLastError(String(e)); await reload(); }
+    try { await routingSetConfig(next); setConfig(next); return true; }
+    catch (e) { useAppStore.getState().setLastError(String(e)); await reload(); return false; }
     finally { saving.current = false; setSavingUi(false); }
   }
 
@@ -137,10 +146,44 @@ export default function RoutingPage() {
   const serviceProfile = (id: string): string =>
     selected.find((s) => s.id === id)?.profile ?? "";
   function setServiceProfile(id: string, profile: string) {
+    setServerSuggestion(null);
     setSelected(selected.map((s) => (s.id === id ? { ...s, profile: profile || null } : s)));
   }
   function setServiceAction(id: string, action: RuleAction) {
     setSelected(selected.map((s) => (s.id === id ? { ...s, action } : s)));
+  }
+
+  async function pickServiceServer(serviceId: string) {
+    if (testingService) return;
+    setTestingService(serviceId);
+    setServerSuggestion(null);
+    try {
+      setServerSuggestion({ serviceId, result: await recommendServiceServer(serviceId) });
+    } catch (e) {
+      setServerSuggestion({ serviceId, error: String(e) });
+    } finally {
+      setTestingService(null);
+    }
+  }
+
+  async function applyServiceSuggestion(serviceId: string, profileId: string) {
+    try {
+      const current = await routingGet();
+      const service = current.config.services.find((item) => item.id === serviceId);
+      const available = (await profilesList()).some((profile) => profile.id === profileId);
+      if (current.config.mode !== "rule" || service?.action !== "proxy" || !available) {
+        setServerSuggestion({ serviceId, error: "Сервис или сервер изменился. Запустите подбор снова." });
+        return;
+      }
+      if (await persist({ ...current.config, services: current.config.services.map((item) =>
+        item.id === serviceId ? { ...item, profile: profileId } : item
+      ) })) {
+        setServerSuggestion(null);
+        await reloadProfile();
+      }
+    } catch (e) {
+      setServerSuggestion({ serviceId, error: String(e) });
+    }
   }
 
   async function refreshLists(from: "ru" | "antifilter") {
@@ -394,15 +437,39 @@ export default function RoutingPage() {
                     {on && serviceAction(svc.id) === "proxy" && profiles.length > 1 && (
                       <select
                         value={serviceProfile(svc.id)}
-                        onChange={(e) => setServiceProfile(svc.id, e.target.value)}
+                        onChange={(e) => e.target.value === RECOMMEND_SERVER
+                          ? void pickServiceServer(svc.id)
+                          : setServiceProfile(svc.id, e.target.value)}
                         style={{ ...selStyle, width: "100%", marginTop: 6, fontSize: 12 }}
                         title="Через какой сервер пускать этот сервис"
                       >
                         <option value="">сервер: активный профиль</option>
+                        <option value={RECOMMEND_SERVER} disabled={testingService !== null}>Подобрать сервер…</option>
                         {profiles.map((p) => (
                           <option key={p.id} value={p.id}>сервер: {p.name}</option>
                         ))}
                       </select>
+                    )}
+                    {on && serviceAction(svc.id) === "proxy" && testingService === svc.id && (
+                      <div className="muted" role="status" style={{ marginTop: 6 }}>Проверяю до 6 серверов…</div>
+                    )}
+                    {on && serviceAction(svc.id) === "proxy" && serverSuggestion?.serviceId === svc.id && (
+                      <div style={{ marginTop: 8 }}>
+                        {serverSuggestion.error && <div role="status">{serverSuggestion.error}</div>}
+                        {serverSuggestion.result && (
+                          <>
+                            <strong>{serverSuggestion.result.profile_name}</strong>
+                            <div className="muted" style={{ fontSize: 12 }}>
+                              Загрузка 256 КиБ за {serverSuggestion.result.download_ms} мс · прошли тест {serverSuggestion.result.passed} из {serverSuggestion.result.tested}
+                              {!serverSuggestion.result.service_checked && " · у сервиса нет веб-адреса для проверки"}
+                            </div>
+                            {status === "connected" && <div className="muted" style={{ fontSize: 12 }}>При применении VPN переподключится.</div>}
+                            <button className="btn" onClick={() => void applyServiceSuggestion(svc.id, serverSuggestion.result!.profile_id)}>
+                              Применить для {svc.name}
+                            </button>
+                          </>
+                        )}
+                      </div>
                     )}
                   </div>
                 );

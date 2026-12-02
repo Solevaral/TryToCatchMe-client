@@ -287,9 +287,45 @@ fn http_get_localhost(authority: &str, path: &str, timeout_ms: u64) -> Option<St
     );
     stream.write_all(req.as_bytes()).ok()?;
     let mut buf = String::new();
-    stream.read_to_string(&mut buf).ok()?;
-    // Split headers/body on the blank line.
-    buf.split_once("\r\n\r\n").map(|(_, body)| body.to_string())
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    stream.take(LIMIT + 1).read_to_string(&mut buf).ok()?;
+    if buf.len() as u64 > LIMIT { return None; }
+    successful_http_body(&buf).map(str::to_owned)
+}
+
+fn successful_http_body(response: &str) -> Option<&str> {
+    let (headers, body) = response.split_once("\r\n\r\n")?;
+    let mut status = headers.lines().next()?.split_ascii_whitespace();
+    if !matches!(status.next(), Some("HTTP/1.0" | "HTTP/1.1")) || status.next()? != "200" {
+        return None;
+    }
+    Some(body)
+}
+
+#[cfg(test)]
+mod controller_response_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_normal_controller_responses() {
+        for version in ["HTTP/1.0", "HTTP/1.1"] {
+            assert_eq!(successful_http_body(&format!("{version} 200 OK\r\nX-Test: ok\r\n\r\nbody")), Some("body"));
+        }
+    }
+
+    #[test]
+    fn rejects_error_status_even_with_a_valid_looking_body() {
+        for status in ["302 Found", "401 Unauthorized", "500 Internal Server Error"] {
+            assert_eq!(successful_http_body(&format!("HTTP/1.1 {status}\r\n\r\n{{}}")), None);
+        }
+    }
+
+    #[test]
+    fn rejects_incomplete_and_malformed_http_headers() {
+        for reply in ["", "HTTP/1.1 200 OK", "garbage 200\r\n\r\n", "HTTP/1.1 2000\r\n\r\n"] {
+            assert_eq!(successful_http_body(reply), None);
+        }
+    }
 }
 
 /// Format the adapter for messages: " (Ethernet)" or "".

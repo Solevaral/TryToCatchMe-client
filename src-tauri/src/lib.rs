@@ -164,6 +164,7 @@ pub fn run() {
             commands::relaunch_admin,
             commands::diag_run,
             pingall::profiles_ping_all,
+            pingall::recommend_service_server,
         ])
         .build(tauri::generate_context!())
         .expect("error while building TryToCatchMe application")

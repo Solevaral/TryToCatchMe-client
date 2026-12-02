@@ -88,6 +88,7 @@ struct Inner {
     tun_up: Option<bool>,
     capture_up: Option<(bool, Instant)>,
     health: Option<(bool, Instant)>,
+    health_probe_port: Option<u16>,
     generation: u64,
 }
 
@@ -594,6 +595,7 @@ impl CoreState {
             g.tun_up = None;
             g.capture_up = None;
             g.health = None;
+            g.health_probe_port = proxy_outbound.as_ref().map(|_| geo_port(port));
         }
         self.expected.store(true, Ordering::SeqCst);
         app.state::<WgState>().set_runtime(settings.wg_direct_via_tunnel || (settings.wg_vpn_over_tunnel && proxy_outbound.is_some()), port);
@@ -750,6 +752,11 @@ impl CoreState {
         serialized_restart(&self.op, || self.stop(app), || self.start(app))
     }
 
+    pub fn health_probe_endpoint(&self) -> Option<(u32, u16)> {
+        let g = self.inner.lock();
+        Some((g.child.as_ref()?.id(), g.health_probe_port?))
+    }
+
     pub fn record_health(&self, app: &AppHandle, ok: bool) {
         if !self.vpn_connected() { return; }
         self.inner.lock().health = Some((ok, Instant::now()));
@@ -782,7 +789,13 @@ impl CoreState {
     pub fn stop(&self, app: &AppHandle) -> Result<(), String> {
         let _op = self.op.lock();
         self.expected.store(false, Ordering::SeqCst);
-        { let mut g = self.inner.lock(); g.generation += 1; g.health = None; g.tun_up = None; }
+        {
+            let mut g = self.inner.lock();
+            g.generation += 1;
+            g.health = None;
+            g.health_probe_port = None;
+            g.tun_up = None;
+        }
         app.state::<WgState>().set_applied(None);
         let killed = {
             let mut g = self.inner.lock();

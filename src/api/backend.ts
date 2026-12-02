@@ -259,6 +259,18 @@ export type PingResult =
 export const profilesPingAll = (subscriptionId: string | null) =>
   invoke<Record<string, PingResult>>("profiles_ping_all", { subscriptionId });
 
+export type ServiceRecommendation = {
+  profile_id: string;
+  profile_name: string;
+  download_ms: number;
+  tested: number;
+  passed: number;
+  service_checked: boolean;
+};
+
+export const recommendServiceServer = (serviceId: string) =>
+  invoke<ServiceRecommendation>("recommend_service_server", { serviceId });
+
 export async function profilesSetActive(id: string | null): Promise<void> {
   await invoke("profiles_set_active", { id });
 }

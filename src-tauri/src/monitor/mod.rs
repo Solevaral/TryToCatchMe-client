@@ -1,14 +1,12 @@
 //! Connection monitor: detects a crashed core and an overwritten system proxy (every
 //! few seconds) and does auto-failover between profiles.
 //!
-//! While the tunnel is up and "auto-switch" is enabled, periodically time a request
-//! through the active proxy. After several consecutive failures, switch to the next
-//! profile and restart the core. This recovers from a dead server/profile — it can't
-//! fix a target site being down while the VPN itself is healthy (noted in the UI).
+//! While the tunnel is up, check connectivity through the active proxy. Auto switches
+//! profiles only after several cycles in which neither test endpoint answered.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
@@ -22,6 +20,31 @@ const CHECK_INTERVAL_SECS: u64 = 15;
 /// How often to check that the core is alive and the system proxy is still ours.
 const WATCH_INTERVAL_SECS: u64 = 3;
 const FAIL_THRESHOLD: u32 = 3;
+const FAILOVER_COOLDOWN: Duration = Duration::from_secs(90);
+const HEALTH_URLS: [&str; 2] = [
+    "https://www.gstatic.com/generate_204",
+    "https://cp.cloudflare.com/generate_204",
+];
+
+fn health_client(port: u16) -> Result<reqwest::Client, reqwest::Error> {
+    let proxy = reqwest::Proxy::all(format!("http://{}:{port}", crate::config::MIXED_LISTEN))?;
+    reqwest::Client::builder()
+        .proxy(proxy)
+        .timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
+async fn check_endpoints(client: &reqwest::Client, urls: [&str; 2]) -> bool {
+    for url in urls {
+        if client.head(url).send().await.is_ok_and(|response| {
+            response.status() == reqwest::StatusCode::NO_CONTENT
+        }) {
+            return true;
+        }
+    }
+    false
+}
 
 #[derive(Default)]
 pub struct Monitor {
@@ -207,6 +230,7 @@ fn watch(app: &AppHandle) {
 fn run_loop(app: AppHandle, stop: Arc<AtomicBool>) {
     let mut fails: u32 = 0;
     let mut failed_profile = None;
+    let mut last_failover: Option<Instant> = None;
     let mut tick: u64 = 0;
     let mut strikes = Strikes::default();
     loop {
@@ -248,8 +272,17 @@ fn run_loop(app: AppHandle, stop: Arc<AtomicBool>) {
         }
         let profiles = app.state::<ProfileStore>();
         let Some(active) = profiles.active_id() else { continue };
-        let ok = crate::diag::clash_delay("http://www.gstatic.com/generate_204", 5000).is_some();
+        let Some((pid, port)) = core.health_probe_endpoint() else { continue };
+        let Ok(client) = health_client(port) else { continue };
+        let ok = tauri::async_runtime::block_on(check_endpoints(&client, HEALTH_URLS));
+        // A manual switch or disconnect may have changed the core during the probe.
+        let _operation = core.op.lock();
         if stop.load(Ordering::SeqCst) { return; }
+        if core.status().pid != Some(pid) || profiles.active_id().as_deref() != Some(active.as_str()) {
+            fails = 0;
+            failed_profile = None;
+            continue;
+        }
         core.record_health(&app, ok);
         let manual_auto = app.state::<SettingsStore>().get().auto_switch_on();
         let enabled = profiles.can_fail_over(&active, manual_auto);
@@ -263,8 +296,9 @@ fn run_loop(app: AppHandle, stop: Arc<AtomicBool>) {
             fails = 0;
             failed_profile = Some(active.clone());
         }
-        fails += 1;
-        if !failover_due(stop.load(Ordering::SeqCst), enabled, fails) {
+        fails = fails.saturating_add(1);
+        let cooling_down = last_failover.is_some_and(|last| last.elapsed() < FAILOVER_COOLDOWN);
+        if !failover_due(stop.load(Ordering::SeqCst), enabled, cooling_down, fails) {
             continue;
         }
         fails = 0;
@@ -272,7 +306,6 @@ fn run_loop(app: AppHandle, stop: Arc<AtomicBool>) {
         // Rotate to the next profile and restart the tunnel.
         // Held through profile change and restart (re-entrant); re-check cancellation so
         // a monitor stopped by the user's Disconnect never restarts the core.
-        let _operation = core.op.lock();
         if stop.load(Ordering::SeqCst) || !core.vpn_connected() { return; }
         let manual_auto = app.state::<SettingsStore>().get().auto_switch_on();
         let name = match profiles.fail_over(&app, &active, manual_auto) {
@@ -285,7 +318,9 @@ fn run_loop(app: AppHandle, stop: Arc<AtomicBool>) {
         };
         let _ = app.emit("app://log", format!("Автопереключение: активный профиль недоступен, переключаюсь на «{name}»"));
         app.state::<ClashStreams>().stop();
-        match core.restart(&app) {
+        let restarted = core.restart(&app);
+        last_failover = Some(Instant::now());
+        match restarted {
             Ok(()) => {
                 app.state::<ClashStreams>().start(app.clone());
                 crate::tray::set_state(&app, "connected");
@@ -300,21 +335,58 @@ fn run_loop(app: AppHandle, stop: Arc<AtomicBool>) {
     }
 }
 
-fn failover_due(cancelled: bool, enabled: bool, failures: u32) -> bool {
-    !cancelled && enabled && failures >= FAIL_THRESHOLD
+fn failover_due(cancelled: bool, enabled: bool, cooling_down: bool, failures: u32) -> bool {
+    !cancelled && enabled && !cooling_down && failures >= FAIL_THRESHOLD
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn health_checks_use_the_fallback_and_require_http_204() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        for (fallback_status, expected) in [("204 No Content", true), ("200 OK", false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = health_client(listener.local_addr().unwrap().port()).unwrap();
+            let proxy = tokio::spawn(async move {
+                for (host, status) in [("primary.invalid", "503 Unavailable"), ("backup.invalid", fallback_status)] {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut request = BufReader::new(&mut socket);
+                    let mut line = String::new();
+                    request.read_line(&mut line).await.unwrap();
+                    assert!(line.starts_with(&format!("HEAD http://{host}/ ")));
+                    loop {
+                        line.clear();
+                        if request.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" { break; }
+                    }
+                    socket.write_all(format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    ).as_bytes()).await.unwrap();
+                }
+            });
+            let ok = check_endpoints(&client, ["http://primary.invalid/", "http://backup.invalid/"]).await;
+            assert_eq!(ok, expected);
+            proxy.await.unwrap();
+        }
+    }
+
     #[test]
     fn cancelled_monitor_never_requests_failover() {
         for cancelled in [false, true] {
             for enabled in [false, true] {
                 for failures in [0, FAIL_THRESHOLD - 1, FAIL_THRESHOLD, FAIL_THRESHOLD + 1] {
-                    assert_eq!(failover_due(cancelled, enabled, failures), !cancelled && enabled && failures >= FAIL_THRESHOLD);
+                    assert_eq!(failover_due(cancelled, enabled, false, failures), !cancelled && enabled && failures >= FAIL_THRESHOLD);
                 }
             }
         }
+    }
+
+    #[test]
+    fn cooldown_defers_failover_after_repeated_failures() {
+        assert!(!failover_due(false, true, true, FAIL_THRESHOLD));
+        assert!(failover_due(false, true, false, FAIL_THRESHOLD));
     }
 }

@@ -67,8 +67,6 @@ installer and a Linux AppImage.
   direct ones via the system resolver — no DNS leaks to the ISP, and a broken proxy
   can't take down direct sites.
 - Optional QUIC / UDP 443 block, so traffic falls back to TLS over TCP.
-- Warns when another VPN client (Hiddify, v2rayN, Clash, NekoBox, …) is running and
-  may fight over the system proxy or routes.
 
 ### Diagnostics
 - **Network chain check** — PC → gateway → ISP → VPN server → tunnel → targets, with a

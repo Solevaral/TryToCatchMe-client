@@ -337,18 +337,6 @@ impl CoreState {
             }
         }
 
-        // Another VPN client fights over the system proxy / routes; tests "through
-        // TryToCatchMe" then silently go through it.
-        let others = crate::platform::running_vpn_clients();
-        if !others.is_empty() {
-            app_error(
-                app,
-                format!(
-                    "Запущен другой VPN-клиент: {}. Он может перехватывать системный прокси и маршруты — трафик пойдёт через него. Для корректной работы закройте его.",
-                    others.join(", ")
-                ),
-            );
-        }
         app_log(
             app,
             format!(

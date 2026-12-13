@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::net::TcpStream;
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,6 +24,9 @@ use crate::profiles::ProfileStore;
 use crate::routing::RoutingStore;
 use crate::wireguard::WgState;
 use ttcm_core::routing::{antifilter_files, profile_tag, service_geo_file, GeoFile, GeoInput};
+
+mod child;
+use child::ManagedChild;
 
 #[derive(Default)]
 pub struct CoreState {
@@ -80,7 +83,7 @@ impl ApplyQueue {
 
 #[derive(Default)]
 struct Inner {
-    child: Option<Child>,
+    child: Option<ManagedChild>,
     started: Option<Instant>,
     profile_name: Option<String>,
     applied_vpn: bool,
@@ -216,7 +219,7 @@ impl CoreState {
     pub fn status(&self) -> CoreStatus {
         let mut g = self.inner.lock();
         // Reap the child if it exited on its own.
-        let running = match g.child.as_mut() {
+        let running = match g.child.as_mut().map(|child| &mut child.process) {
             Some(child) => match child.try_wait() {
                 Ok(Some(_)) => {
                     g.child = None;
@@ -229,7 +232,7 @@ impl CoreState {
         };
         CoreStatus {
             running,
-            pid: g.child.as_ref().map(|c| c.id()),
+            pid: g.child.as_ref().map(|child| child.process.id()),
             vpn: running && g.applied_vpn,
             health: if running { fresh_result(g.health.map(|(ok, t)| (ok, t.elapsed().as_secs())), 45) } else { None },
             checked_ago: g.health.map(|(_, t)| t.elapsed().as_secs()),
@@ -677,15 +680,14 @@ impl CoreState {
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
             no_window(&mut cmd);
-            let mut child = cmd
-                .spawn()
+            let mut child = ManagedChild::spawn(&mut cmd)
                 .map_err(|e| format!("не удалось запустить sing-box: {e}"))?;
             // Forward the core's own logs to the console (this is where startup
             // errors show up before the Clash API is even reachable).
-            if let Some(out) = child.stdout.take() {
+            if let Some(out) = child.process.stdout.take() {
                 pipe_logs(app.clone(), out, tail.clone());
             }
-            if let Some(err) = child.stderr.take() {
+            if let Some(err) = child.process.stderr.take() {
                 pipe_logs(app.clone(), err, tail.clone());
             }
             g.child = Some(child);
@@ -699,7 +701,7 @@ impl CoreState {
             // before we lock again below (parking_lot mutexes aren't reentrant).
             let exited = {
                 let mut g = self.inner.lock();
-                let status = g.child.as_mut().and_then(|c| c.try_wait().ok().flatten());
+                let status = g.child.as_mut().and_then(|child| child.process.try_wait().ok().flatten());
                 if status.is_some() {
                     g.child = None;
                 }
@@ -726,8 +728,8 @@ impl CoreState {
         // Roll back the process we just started.
         let mut g = self.inner.lock();
         if let Some(mut child) = g.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _ = child.process.kill();
+            let _ = child.process.wait();
         }
         Err(format!(
             "ядро не ответило за 10 с: {}",
@@ -742,7 +744,7 @@ impl CoreState {
 
     pub fn health_probe_endpoint(&self) -> Option<(u32, u16)> {
         let g = self.inner.lock();
-        Some((g.child.as_ref()?.id(), g.health_probe_port?))
+        Some((g.child.as_ref()?.process.id(), g.health_probe_port?))
     }
 
     pub fn record_health(&self, app: &AppHandle, ok: bool) {
@@ -790,9 +792,9 @@ impl CoreState {
             match g.child.take() {
                 Some(mut child) => {
                     #[cfg(unix)]
-                    terminate(&mut child);
-                    let r = child.kill().map_err(|e| format!("не удалось остановить sing-box: {e}"));
-                    let _ = child.wait();
+                    terminate(&mut child.process);
+                    let r = child.process.kill().map_err(|e| format!("не удалось остановить sing-box: {e}"));
+                    let _ = child.process.wait();
                     r
                 }
                 None => Ok(()),
@@ -1100,7 +1102,7 @@ pub(crate) fn resolve_singbox(app: &AppHandle) -> Result<PathBuf, String> {
 /// Unix: SIGTERM first, so sing-box removes its TUN routes and ip rules itself; the
 /// caller's kill() is the fallback if it hasn't exited within 3 s.
 #[cfg(unix)]
-fn terminate(child: &mut Child) {
+fn terminate(child: &mut std::process::Child) {
     unsafe {
         libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
     }

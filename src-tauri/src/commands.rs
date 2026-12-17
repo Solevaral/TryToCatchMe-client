@@ -98,7 +98,7 @@ pub fn profiles_active(store: State<'_, ProfileStore>) -> Option<String> {
 #[tauri::command]
 pub async fn profiles_import(app: AppHandle, text: String) -> ImportResult {
     match ttcm_core::subscription::as_url(&text) {
-        Some(url) => import_subscription(&app, &url).await,
+        Some(url) => import_subscription(&app, &url, None).await,
         None => app.state::<ProfileStore>().import(&app, &text),
     }
 }
@@ -110,9 +110,16 @@ fn vpn_port(app: &AppHandle) -> Option<u16> {
     (running && has_proxy).then(|| app.state::<SettingsStore>().get().proxy_port)
 }
 
-async fn import_subscription(app: &AppHandle, url: &str) -> ImportResult {
+async fn import_subscription(app: &AppHandle, url: &str, expected_id: Option<&str>) -> ImportResult {
     match crate::subscription::fetch(app, url, vpn_port(app)).await {
-        Ok(fetched) => app.state::<ProfileStore>().apply_subscription(app, url, fetched),
+        Ok(fetched) => {
+            let store = app.state::<ProfileStore>();
+            let result = store.apply_subscription(app, url, fetched, expected_id);
+            if !result.added.is_empty() {
+                store.reconcile_routes(app);
+            }
+            result
+        }
         Err(e) => ImportResult::error(format!("не удалось скачать подписку: {e}")),
     }
 }
@@ -133,17 +140,21 @@ pub async fn subscription_update(app: AppHandle, id: String) -> ImportResult {
     let Some(url) = app.state::<ProfileStore>().subscription_url(&id) else {
         return ImportResult::error("подписка не найдена".into());
     };
-    import_subscription(&app, &url).await
+    import_subscription(&app, &url, Some(&id)).await
 }
 
 #[tauri::command]
 pub fn subscription_remove(app: AppHandle, store: State<'_, ProfileStore>, id: String) -> Result<(), String> {
-    store.remove_subscription(&app, &id)
+    store.remove_subscription(&app, &id)?;
+    store.reconcile_routes(&app);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn profiles_remove(app: AppHandle, store: State<'_, ProfileStore>, id: String) -> Result<(), String> {
-    store.remove(&app, &id)
+    store.remove(&app, &id)?;
+    store.reconcile_routes(&app);
+    Ok(())
 }
 
 /// TCP-connect latency to a profile's server (ms), or null if unreachable.

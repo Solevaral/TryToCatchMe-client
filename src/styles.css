@@ -99,13 +99,21 @@ button.btn.subscription-open {
   gap: 10px;
   margin-bottom: 12px;
 }
-.subscription-controls > div:first-child { flex: 1 1 220px; }
-.subscription-auto {
+.subscription-details { flex: 1 1 220px; overflow-wrap: anywhere; }
+.subscription-options {
+  flex: 1 0 100%;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 13px;
 }
+.subscription-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.subscription-options input { margin: 0; accent-color: var(--accent); }
 
 * {
   box-sizing: border-box;

@@ -70,8 +70,12 @@ pub fn run() {
         .setup(move |app| {
             // Load saved profiles + routing + settings from disk at startup.
             let store = app.state::<ProfileStore>();
-            store.load(app.handle());
+            let profiles_loaded = store.load(app.handle());
             app.state::<RoutingStore>().load(app.handle());
+            // A missing or unreadable profile file is not proof of deletion.
+            if profiles_loaded {
+                store.reconcile_routes(app.handle());
+            }
             app.state::<settings::SettingsStore>().load(app.handle());
             app.state::<wireguard::WgState>().load(app.handle());
             applog::init(app.handle());

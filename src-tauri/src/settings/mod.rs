@@ -22,6 +22,19 @@ mod tests {
     }
 
     #[test]
+    fn startup_preferences_are_independent_and_opt_in() {
+        let old: Settings = serde_json::from_str(r#"{"auto_switch":true}"#).unwrap();
+        assert!(!old.startup_ping && !old.startup_update);
+        for startup_ping in [true, false] {
+            for startup_update in [true, false] {
+                let value = Settings { startup_ping, startup_update, ..Default::default() };
+                let saved: Settings = serde_json::from_value(serde_json::to_value(value).unwrap()).unwrap();
+                assert_eq!((saved.startup_ping, saved.startup_update), (startup_ping, startup_update));
+            }
+        }
+    }
+
+    #[test]
     fn invalid_saved_port_falls_back_without_resetting_other_settings() {
         let mut s = Settings { proxy_port: 9090, block_quic: true, ..Default::default() };
         assert!(s.repair_port().is_some());
@@ -58,6 +71,10 @@ pub struct Settings {
     /// `experimental` on.
     #[serde(default)]
     pub auto_switch: bool,
+    #[serde(default)]
+    pub startup_ping: bool,
+    #[serde(default)]
+    pub startup_update: bool,
     /// Experimental features (auto-switch between profiles).
     #[serde(default)]
     pub experimental: bool,
@@ -134,6 +151,8 @@ impl Default for Settings {
             dns_doh: true,
             block_quic: false,
             auto_switch: false,
+            startup_ping: false,
+            startup_update: false,
             experimental: false,
             capture_tun: false,
             proxy_port: default_proxy_port(),

@@ -5,6 +5,7 @@
 //! (mode, rules, enabled services, programs) is translated to sing-box route rules by
 //! `ttcm_core::routing` on connect.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
@@ -303,6 +304,19 @@ fn put_service(p: &mut Persisted, svc: Service) {
     p.catalog.push(svc);
 }
 
+fn clear_missing_pins(config: &mut RoutingConfig, ids: &HashSet<&str>) -> usize {
+    let mut cleared = 0;
+    for pin in config.services.iter_mut().map(|s| &mut s.profile)
+        .chain(config.programs.iter_mut().map(|p| &mut p.profile))
+    {
+        if pin.as_deref().is_some_and(|id| !ids.contains(id)) {
+            *pin = None;
+            cleared += 1;
+        }
+    }
+    cleared
+}
+
 impl RoutingStore {
     fn file(app: &AppHandle) -> Result<PathBuf, String> {
         let dir = app
@@ -348,6 +362,20 @@ impl RoutingStore {
         let result = crate::storage::transaction(&mut *g, |next| Ok(change(next.as_mut().expect("initialized routing"))), |next| crate::storage::save(&Self::file(app)?, next))?;
         let _ = app.emit("routing://changed", ());
         Ok(result)
+    }
+
+    pub fn clear_missing_pins(&self, app: &AppHandle, ids: &HashSet<&str>) -> Result<(), String> {
+        let mut guard = self.inner.lock();
+        let Some(current) = guard.as_mut() else { return Ok(()) };
+        let mut next = current.clone();
+        let cleared = clear_missing_pins(&mut next.config, ids);
+        if cleared == 0 { return Ok(()) }
+        crate::storage::save(&Self::file(app)?, &next)?;
+        *current = next;
+        drop(guard);
+        let _ = app.emit("routing://changed", ());
+        let _ = app.emit("app://log", format!("Удалённые профили заменены активным в правилах: {cleared}"));
+        Ok(())
     }
 
     pub fn snapshot(&self) -> RoutingSnapshot {
@@ -432,6 +460,25 @@ impl RoutingStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_server_pins_are_removed_once_without_changing_actions() {
+        let mut cfg: RoutingConfig = serde_json::from_value(serde_json::json!({
+            "services":[{"id":"a","action":"proxy","profile":"gone"},
+                        {"id":"b","action":"proxy","profile":"ok"}],
+            "programs":[{"executable":"game.exe","action":"proxy","profile":"gone"},
+                        {"executable":"work.exe","action":"direct","profile":"ok"}]
+        })).unwrap();
+        let ids = HashSet::from(["ok"]);
+        assert_eq!(clear_missing_pins(&mut cfg, &ids), 2);
+        assert_eq!(clear_missing_pins(&mut cfg, &ids), 0);
+        assert_eq!(cfg.services[0].profile, None);
+        assert_eq!(cfg.programs[0].profile, None);
+        assert_eq!(cfg.services[0].action, "proxy");
+        assert_eq!(cfg.services[1].profile.as_deref(), Some("ok"));
+        assert_eq!(cfg.programs[1].profile.as_deref(), Some("ok"));
+        assert_eq!(cfg.programs[1].action, "direct");
+    }
 
     #[test]
     fn new_catalog_stays_empty_until_a_service_is_added() {

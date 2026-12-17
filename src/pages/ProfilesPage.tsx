@@ -2,6 +2,7 @@ import { useListPage } from "./useListPage";
 import { useState, useCallback, useRef } from "react";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useFreshData } from "../hooks/useFreshData";
+import { prunePings, scanProfiles, useProfileJobs } from "../store/profileJobs";
 import { useLogStore } from "../store/logStore";
 import { useConnection } from "../hooks/useConnection";
 import {
@@ -10,7 +11,8 @@ import {
   profilesImport,
   profilesRemove,
   profilesSetActive,
-  profilesPingAll,
+  settingsGet,
+  settingsPatch,
   subscriptionsList,
   subscriptionUpdate,
   subscriptionRemove,
@@ -18,7 +20,7 @@ import {
   type Profile,
   type Subscription,
   type ImportResult,
-  type PingResult,
+  type Settings,
 } from "../api/backend";
 
 const PROTO_ICON: Record<string, string> = {
@@ -30,10 +32,7 @@ const PROTO_ICON: Record<string, string> = {
   wireguard: "🔺",
 };
 
-// Keep the latest measurements across page switches, keyed by the measured outbound.
-let pingCache: Record<string, PingResult> = {};
-let pingFingerprints: Record<string, string> = {};
-const pingTimestamps = new Map<string | null, number>();
+type StartupOptions = Pick<Settings, "startup_ping" | "startup_update">;
 
 /** "tcp · reality · vision" — what the profile actually uses, at a glance. */
 function transportLabel(p: Profile): string {
@@ -76,47 +75,27 @@ export default function ProfilesPage() {
   const [updating, setUpdating] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string>("");
-  const [pings, setPings] = useState<Record<string, PingResult>>(pingCache);
-  const [scan, setScan] = useState<{
-    scope: string | null;
-    measured: Record<string, string>;
-    results: Record<string, PingResult>;
-  } | null>(null);
+  const [startup, setStartup] = useState<StartupOptions | null>(null);
+  const { scan, pings, timestamps, starting, updating: autoUpdating } = useProfileJobs();
   const pinging = scan !== null;
   const [search, setSearch] = useState("");
   const [sortPing, setSortPing] = useState(false);
   const subscription = subscriptions.find((s) => s.id === openSubscriptionId);
   const scope = subscription?.id ?? null;
   const visibleProfiles = profiles.filter((p) => (p.subscription ?? null) === scope);
-  const pingAt = pingTimestamps.get(scope);
+  const pingAt = timestamps.get(scope);
 
   async function pingAll() {
-    const measured = Object.fromEntries(visibleProfiles.map((p) => [p.id, JSON.stringify(p.outbound)]));
-    setScan({ scope, measured, results: {} });
     setNotice("");
-    try {
-      const results = await profilesPingAll(scope, (id, result) => {
-        setScan((prev) => prev?.measured === measured
-          ? { ...prev, results: { ...prev.results, [id]: result } }
-          : prev);
-      });
-      const current = await profilesList();
-      pingCache = Object.fromEntries(current
-        .flatMap((p) => {
-          const fingerprint = JSON.stringify(p.outbound);
-          const result = (p.subscription ?? null) === scope
-            ? (fingerprint === measured[p.id] ? results[p.id] : undefined)
-            : (fingerprint === pingFingerprints[p.id] ? pingCache[p.id] : undefined);
-          return result ? [[p.id, result]] : [];
-        }));
-      pingFingerprints = { ...pingFingerprints, ...measured };
-      pingTimestamps.set(scope, Date.now());
-      setPings(pingCache);
-    } catch (e) {
-      setNotice(String(e));
-    } finally {
-      setScan(null);
-    }
+    try { await scanProfiles(scope, visibleProfiles); }
+    catch (e) { setNotice(String(e)); }
+  }
+
+  async function setStartupOption(key: keyof StartupOptions, enabled: boolean) {
+    setSavingAuto(true);
+    try { setStartup(await settingsPatch({ [key]: enabled })); }
+    catch (e) { setNotice(String(e)); }
+    finally { setSavingAuto(false); }
   }
 
   const refresh = useCallback(async () => {
@@ -125,10 +104,7 @@ export default function ProfilesPage() {
       profilesActive(),
       subscriptionsList(),
     ]);
-    pingCache = Object.fromEntries(list
-      .filter((p) => pingFingerprints[p.id] === JSON.stringify(p.outbound) && pingCache[p.id])
-      .map((p) => [p.id, pingCache[p.id]]));
-    setPings(pingCache);
+    prunePings(list);
     setProfiles(list);
     setActiveId(active);
     setSubscriptions(subs);
@@ -156,6 +132,8 @@ export default function ProfilesPage() {
   }
 
   useFreshData(async () => { await refresh().catch((e) => setNotice(String(e))); }, ["profiles://changed"]);
+
+  useFreshData(async () => { setStartup(await settingsGet()); }, ["settings://changed"]);
 
   async function importText(text: string) {
     if (importPending.current) return;
@@ -308,7 +286,7 @@ export default function ProfilesPage() {
         {!subscription && <button className="btn" onClick={pasteFromClipboard} disabled={importing}>
           📋 Вставить из буфера
         </button>}
-        <button className="btn" onClick={pingAll} disabled={pinging || visibleProfiles.length === 0}>
+        <button className="btn" onClick={pingAll} disabled={starting || pinging || updating !== null || visibleProfiles.length === 0}>
           {pinging ? "Пинг…" : "📶 Пинг"}
         </button>
       </div>
@@ -328,9 +306,10 @@ export default function ProfilesPage() {
         </form>
       </dialog>
 
+      {autoUpdating && <div className="muted" role="status">Обновляю подписку при запуске…</div>}
       {pinging && (
         <div className="muted" style={{ marginBottom: 12, fontSize: 13 }}>
-          Проверено {Object.keys(scan.results).length} из {Object.keys(scan.measured).length} · напрямую, мимо активного VPN
+          {scan.scope !== scope && "Другая группа · "}Проверено {Object.keys(scan.results).length} из {Object.keys(scan.measured).length} · напрямую, мимо активного VPN
         </div>
       )}
 
@@ -342,18 +321,28 @@ export default function ProfilesPage() {
 
       {subscription && (
         <div className="card subscription-controls">
-          <div>
-            <label className="subscription-auto">
+          <div className="subscription-options">
+            <label title="Менять сервер внутри этой подписки при потере связи">
               <input type="checkbox" checked={subscription.auto_switch} disabled={savingAuto}
                 onChange={(event) => void setSubscriptionAuto(subscription.id, event.target.checked)} />
-              Auto · смена сервера при потере связи
+              Автосмена сервера
             </label>
-            <div className="muted">{subscriptionLabel(subscription, visibleProfiles.length)}</div>
+            <label title="При запуске TTCM обновлять все подписки">
+              <input type="checkbox" checked={startup?.startup_update ?? false} disabled={!startup || savingAuto}
+                onChange={(event) => void setStartupOption("startup_update", event.target.checked)} />
+              Обновлять при запуске
+            </label>
+            <label title="При запуске TTCM проверять все подписки после обновления">
+              <input type="checkbox" checked={startup?.startup_ping ?? false} disabled={!startup || savingAuto}
+                onChange={(event) => void setStartupOption("startup_ping", event.target.checked)} />
+              Пинг при запуске
+            </label>
           </div>
-          <button className="btn" disabled={updating !== null} onClick={() => updateSubscription(subscription.id)}>
-            {updating === subscription.id ? "Обновление…" : "Обновить"}
+          <div className="muted subscription-details">{subscriptionLabel(subscription, visibleProfiles.length)}</div>
+          <button className="btn" disabled={starting || pinging || updating !== null} onClick={() => updateSubscription(subscription.id)}>
+            {updating === subscription.id || autoUpdating === subscription.id ? "Обновление…" : "Обновить"}
           </button>
-          <button className="btn" disabled={updating !== null || savingAuto} onClick={() => removeSubscription(subscription)}>Удалить</button>
+          <button className="btn" disabled={starting || pinging || updating !== null || savingAuto} onClick={() => removeSubscription(subscription)}>Удалить</button>
         </div>
       )}
 

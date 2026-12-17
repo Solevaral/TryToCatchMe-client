@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useAppStore, type Page } from "./store/appStore";
+import { startProfileJobs } from "./store/profileJobs";
 import { useLogStore } from "./store/logStore";
 import { coreStatus, relaunchAdmin, settingsPatch, wgRestart, wgStatus, type WgStatus } from "./api/backend";
 import { useConnection } from "./hooks/useConnection";
@@ -49,6 +50,7 @@ function fmtSpeed(bytesPerSec: number): string {
 }
 
 export default function App() {
+  useEffect(() => { void startProfileJobs(); }, []);
   // Narrow selectors: a traffic tick (once a second) must not re-render the page.
   const page = useAppStore((s) => s.page);
   const animations = useAppStore((s) => s.animations);

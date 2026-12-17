@@ -320,6 +320,7 @@ impl CoreState {
         // Services pinned to other profiles get their own outbounds.
         let active_id = profiles.active_id();
         let mut extra_outbounds = Vec::new();
+        let mut missing_profiles = false;
         for pid in &plan.pinned_profiles {
             if Some(pid) == active_id.as_ref() {
                 continue; // same server as the active profile: the rule falls back to it
@@ -332,11 +333,11 @@ impl CoreState {
                     );
                     extra_outbounds.push(ob);
                 }
-                None => app_error(
-                    app,
-                    "Сервис закреплён за удалённым профилем — он пойдёт через активный профиль".to_string(),
-                ),
+                None => missing_profiles = true,
             }
+        }
+        if missing_profiles {
+            app_log(app, "Закреплённый профиль недоступен. Для этих правил используется активный профиль.".to_string());
         }
 
         app_log(

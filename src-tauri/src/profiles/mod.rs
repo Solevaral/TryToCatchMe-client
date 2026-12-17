@@ -70,13 +70,23 @@ impl ProfileStore {
     }
 
     /// Load profiles from disk (called once at startup).
-    pub fn load(&self, app: &AppHandle) {
+    pub fn load(&self, app: &AppHandle) -> bool {
         if let Ok(path) = Self::file(app) {
             if let Ok(bytes) = fs::read(&path) {
                 if let Ok(p) = serde_json::from_slice::<Persisted>(&bytes) {
                     *self.inner.lock() = p;
+                    return true;
                 }
             }
+        }
+        false
+    }
+
+    pub fn reconcile_routes(&self, app: &AppHandle) {
+        let profiles = self.inner.lock();
+        let ids = profiles.profiles.iter().map(|p| p.id.as_str()).collect();
+        if let Err(e) = app.state::<crate::routing::RoutingStore>().clear_missing_pins(app, &ids) {
+            let _ = app.emit("app://log", format!("Не удалось сохранить привязки серверов: {e}"));
         }
     }
 
@@ -131,7 +141,7 @@ impl ProfileStore {
     /// added. Servers that are still in the list keep their profile id (so the active
     /// profile and services pinned to it survive the update). A download with no
     /// usable servers leaves the old ones in place.
-    pub fn apply_subscription(&self, app: &AppHandle, url: &str, fetched: Fetched) -> ImportResult {
+    pub fn apply_subscription(&self, app: &AppHandle, url: &str, fetched: Fetched, expected_id: Option<&str>) -> ImportResult {
         let (mut parsed, mut errors) = sub::parse_body(&fetched.body);
         if parsed.is_empty() {
             if errors.is_empty() {
@@ -141,6 +151,12 @@ impl ProfileStore {
         }
 
         let result = self.with(app, |g| {
+            // An update in flight must not recreate a removed subscription.
+            if let Some(id) = expected_id {
+                if !g.subscriptions.iter().any(|s| s.id == id && s.url == url) {
+                    return Err("Подписка уже удалена".into());
+                }
+            }
             let active_changed;
             let (sub_id, auto_switch) = match g.subscriptions.iter_mut().find(|s| s.url == url) {
                 Some(s) => {

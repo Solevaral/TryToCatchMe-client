@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 /**
  * Typed wrappers over Tauri commands exposed by the Rust backend.
@@ -256,8 +256,14 @@ export type PingResult =
   | { status: "fail"; reason: string };
 
 /** Test every profile through its own server, past the active VPN. Keys: profile ids. */
-export const profilesPingAll = (subscriptionId: string | null) =>
-  invoke<Record<string, PingResult>>("profiles_ping_all", { subscriptionId });
+export function profilesPingAll(
+  subscriptionId: string | null,
+  onResult: (id: string, result: PingResult) => void,
+) {
+  const progress = new Channel<[string, PingResult]>();
+  progress.onmessage = ([id, result]) => onResult(id, result);
+  return invoke<Record<string, PingResult>>("profiles_ping_all", { subscriptionId, progress });
+}
 
 export type ServiceRecommendation = {
   profile_id: string;

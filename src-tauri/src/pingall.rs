@@ -22,7 +22,8 @@ use crate::profiles::ProfileStore;
 
 const GOOGLE: &str = "https://www.gstatic.com/generate_204";
 const CLOUDFLARE: &str = "https://cp.cloudflare.com/generate_204";
-const TEST_TIMEOUT_MS: u64 = 6000;
+const TEST_TIMEOUT_MS: u64 = 3000;
+const MAX_PROBES: usize = 24;
 const START_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_SERVICE_CANDIDATES: usize = 6;
 const SPEED_TEST_HOST: &str = "speed.cloudflare.com";
@@ -78,11 +79,15 @@ fn start_test_core(app: &AppHandle, config: &serde_json::Value, port: u16) -> Re
 }
 
 #[tauri::command]
-pub async fn profiles_ping_all(app: AppHandle, subscription_id: Option<String>) -> Result<HashMap<String, PingResult>, String> {
+pub async fn profiles_ping_all(
+    app: AppHandle,
+    subscription_id: Option<String>,
+    progress: tauri::ipc::Channel<(String, PingResult)>,
+) -> Result<HashMap<String, PingResult>, String> {
     if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return Err("проверка уже идёт".into());
     }
-    let r = tauri::async_runtime::spawn_blocking(move || run(&app, subscription_id.as_deref()))
+    let r = tauri::async_runtime::spawn_blocking(move || run(&app, subscription_id.as_deref(), progress))
         .await
         .map_err(|e| format!("внутренняя ошибка: {e}"))
         .and_then(|r| r);
@@ -90,7 +95,11 @@ pub async fn profiles_ping_all(app: AppHandle, subscription_id: Option<String>) 
     r
 }
 
-fn run(app: &AppHandle, subscription_id: Option<&str>) -> Result<HashMap<String, PingResult>, String> {
+fn run(
+    app: &AppHandle,
+    subscription_id: Option<&str>,
+    progress: tauri::ipc::Channel<(String, PingResult)>,
+) -> Result<HashMap<String, PingResult>, String> {
     let profiles: Vec<_> = app.state::<ProfileStore>().list().into_iter()
         .filter(|profile| profile.subscription.as_deref() == subscription_id)
         .collect();
@@ -108,29 +117,52 @@ fn run(app: &AppHandle, subscription_id: Option<&str>) -> Result<HashMap<String,
     let _core = start_test_core(app, &config, port)?;
     let controller = format!("127.0.0.1:{port}");
 
-    const BATCH_SIZE: usize = 8;
-    let mut results = HashMap::new();
-    for start in (0..profiles.len()).step_by(BATCH_SIZE) {
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = (start..profiles.len().min(start + BATCH_SIZE)).map(|index| {
-                let controller = &controller;
-                scope.spawn(move || {
-                    let tag = pingall::test_tag(index);
-                    let google = crate::diag::clash_delay_at(controller, &tag, GOOGLE, TEST_TIMEOUT_MS);
-                    let fallback = if google.is_none() {
-                        crate::diag::clash_delay_at(controller, &tag, CLOUDFLARE, TEST_TIMEOUT_MS)
-                    } else { None };
-                    (index, pingall::classify(google, fallback))
-                })
-            }).collect();
-            for handle in handles {
-                let (index, result) = handle.join().map_err(|_| "ошибка потока проверки")?;
-                results.insert(profiles[index].id.clone(), result);
-            }
-            Ok::<_, String>(())
-        })?;
-    }
+    let mut results = HashMap::with_capacity(profiles.len());
+    probe_all(profiles.len(), |index| {
+        let tag = pingall::test_tag(index);
+        let google = crate::diag::clash_delay_at(&controller, &tag, GOOGLE, TEST_TIMEOUT_MS);
+        let fallback = if google.is_none() {
+            crate::diag::clash_delay_at(&controller, &tag, CLOUDFLARE, TEST_TIMEOUT_MS)
+        } else { None };
+        pingall::classify(google, fallback)
+    }, |index, result| {
+        let id = profiles[index].id.clone();
+        let _ = progress.send((id.clone(), result.clone()));
+        results.insert(id, result);
+    })?;
     Ok(results)
+}
+
+// Keep the concurrency limit even on large subscriptions. A slow probe only
+// occupies its own slot. Deliver completions serially in arrival order.
+fn probe_all(
+    count: usize,
+    probe: impl Fn(usize) -> PingResult + Sync,
+    mut report: impl FnMut(usize, PingResult),
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for _ in 0..count.min(MAX_PROBES) {
+            let (tx, next, probe) = (tx.clone(), &next, &probe);
+            workers.push(scope.spawn(move || loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                if index >= count || tx.send((index, probe(index))).is_err() {
+                    break;
+                }
+            }));
+        }
+        drop(tx);
+        for (index, result) in rx {
+            report(index, result);
+        }
+        for worker in workers {
+            worker.join().map_err(|_| "ошибка потока проверки")?;
+        }
+        Ok(())
+    })
 }
 
 #[derive(serde::Serialize)]
@@ -306,6 +338,27 @@ async fn measure_download(client: &reqwest::Client, domains: &[String]) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_first_probe_does_not_block_later_results() {
+        let (release, wait) = std::sync::mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        let mut seen = Vec::new();
+        probe_all(MAX_PROBES * 3, |index| {
+            if index == 0 {
+                wait.lock().unwrap().recv_timeout(Duration::from_secs(3)).unwrap();
+            }
+            pingall::classify(Some(index as u64), None)
+        }, |index, result| {
+            if index == MAX_PROBES {
+                release.send(()).unwrap();
+            }
+            assert_eq!(result, pingall::classify(Some(index as u64), None));
+            seen.push(index);
+        }).unwrap();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..MAX_PROBES * 3).collect::<Vec<_>>());
+    }
 
     #[test]
     fn controller_readiness_requires_a_version() {

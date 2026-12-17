@@ -76,7 +76,12 @@ export default function ProfilesPage() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string>("");
   const [pings, setPings] = useState<Record<string, PingResult>>(pingCache);
-  const [pinging, setPinging] = useState(false);
+  const [scan, setScan] = useState<{
+    scope: string | null;
+    measured: Record<string, string>;
+    results: Record<string, PingResult>;
+  } | null>(null);
+  const pinging = scan !== null;
   const [search, setSearch] = useState("");
   const [sortPing, setSortPing] = useState(false);
   const subscription = subscriptions.find((s) => s.id === openSubscriptionId);
@@ -85,11 +90,15 @@ export default function ProfilesPage() {
   const pingAt = pingTimestamps.get(scope);
 
   async function pingAll() {
-    setPinging(true);
+    const measured = Object.fromEntries(visibleProfiles.map((p) => [p.id, JSON.stringify(p.outbound)]));
+    setScan({ scope, measured, results: {} });
     setNotice("");
     try {
-      const measured = Object.fromEntries(visibleProfiles.map((p) => [p.id, JSON.stringify(p.outbound)]));
-      const results = await profilesPingAll(scope);
+      const results = await profilesPingAll(scope, (id, result) => {
+        setScan((prev) => prev?.measured === measured
+          ? { ...prev, results: { ...prev.results, [id]: result } }
+          : prev);
+      });
       const current = await profilesList();
       pingCache = Object.fromEntries(current
         .flatMap((p) => {
@@ -105,7 +114,7 @@ export default function ProfilesPage() {
     } catch (e) {
       setNotice(String(e));
     } finally {
-      setPinging(false);
+      setScan(null);
     }
   }
 
@@ -318,7 +327,7 @@ export default function ProfilesPage() {
 
       {pinging && (
         <div className="muted" style={{ marginBottom: 12, fontSize: 13 }}>
-          Проверяю каждый сервер напрямую, мимо активного VPN (до ~15 с)…
+          Проверено {Object.keys(scan.results).length} из {Object.keys(scan.measured).length} · напрямую, мимо активного VPN
         </div>
       )}
 
@@ -369,7 +378,7 @@ export default function ProfilesPage() {
       <h2 className="profile-section-title">{subscription ? "Серверы подписки" : "Мои серверы"}</h2>
       {visibleProfiles.length > 8 && <input placeholder="Поиск профиля…" value={search} onChange={(e) => setSearch(e.target.value)} />}
       {visibleProfiles.length > 1 && <button className="btn" onClick={() => setSortPing((v) => !v)}>{sortPing ? "Исходный порядок" : "По последнему пингу"}</button>}
-      {pingAt && <div className="muted">Последний пинг · {new Date(pingAt).toLocaleTimeString()}{pinging ? " · обновляю…" : ""}</div>}
+      {pingAt && <div className="muted">Последний пинг · {new Date(pingAt).toLocaleTimeString()}{scan?.scope === scope ? " · обновляю…" : ""}</div>}
       <div className="card" style={{ padding: visibleProfiles.length ? 6 : 18 }}>
         {visibleProfiles.length === 0 ? (
           <div className="placeholder">
@@ -379,7 +388,8 @@ export default function ProfilesPage() {
           <div className="placeholder">По этому запросу серверы не найдены.</div>
         ) : (
           filtered.map((p) => {
-            const result = pings[p.id];
+            const checking = scan?.scope === scope && scan.measured[p.id] === JSON.stringify(p.outbound);
+            const result = checking ? scan.results[p.id] : pings[p.id];
             return (
               <div
                 key={p.id}
@@ -412,15 +422,15 @@ export default function ProfilesPage() {
                     fontSize: 12,
                     minWidth: 62,
                     textAlign: "right",
-                    color: pinging || !result ? undefined
+                    color: !result ? undefined
                       : result.status === "ok" ? "var(--ok)"
                       : result.status === "partial" ? "var(--warn)" : "var(--err)",
                   }}
-                  title={pinging || !result ? undefined
+                  title={!result ? undefined
                     : result.status === "partial" ? result.note
                     : result.status === "fail" ? result.reason : undefined}
                 >
-                  {!result && pinging
+                  {!result && checking
                     ? "…"
                     : result?.status === "ok"
                     ? `${result.ms} ms`

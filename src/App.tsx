@@ -13,6 +13,7 @@ import RoutingPage from "./pages/RoutingPage";
 import WireGuardPage from "./pages/WireGuardPage";
 import DiagnosticsPage from "./pages/DiagnosticsPage";
 import LogsPage from "./pages/LogsPage";
+import StatisticsPage from "./pages/StatisticsPage";
 import SettingsPage from "./pages/SettingsPage";
 
 const NAV: { id: Page; label: string; icon: string }[] = [
@@ -22,6 +23,7 @@ const NAV: { id: Page; label: string; icon: string }[] = [
   { id: "diagnostics", label: "Диагностика", icon: "🩺" },
   { id: "logs", label: "Логи", icon: "▤" },
   { id: "settings", label: "Настройки", icon: "⚙" },
+  { id: "statistics", label: "Статистика", icon: "▥" },
 ];
 
 const STATUS_LABEL: Record<string, string> = {
@@ -335,6 +337,7 @@ function MainContent({ page }: { page: Page }) {
         {page === "diagnostics" && <DiagnosticsPage />}
         {page === "logs" && <LogsPage />}
         {page === "settings" && <SettingsPage />}
+        {page === "statistics" && <StatisticsPage />}
       </div>
     </main>
   );

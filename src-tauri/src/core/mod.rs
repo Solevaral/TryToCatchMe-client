@@ -279,13 +279,12 @@ impl CoreState {
         let tun = settings.capture_tun;
         let port = settings.proxy_port;
 
-        // Geo lists (region + lists backing services) are local files the app downloads
+        // Service and Antifilter lists are local files the app downloads
         // itself; missing ones are simply left out and downloaded after connecting.
         let routing = app.state::<RoutingStore>();
-        let plan = routing.plan();
+        let plan = routing.plan_for_capture(tun);
         let geo_files = plan.files();
         let geo_dir = crate::geo::dir(app).map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
-        let region_ready = crate::geo::all_present(app, &plan.region_files());
         let service_ready: Vec<String> = plan
             .service_geosites
             .iter()
@@ -308,7 +307,7 @@ impl CoreState {
             }
         }
         let antifilter_ready = plan.antifilter && crate::geo::all_present(app, &antifilter_files());
-        let geo_input = GeoInput { dir: &geo_dir, region_ready, geosites: &service_ready, antifilter_ready };
+        let geo_input = GeoInput { dir: &geo_dir, geosites: &service_ready, antifilter_ready };
         let mut spec = routing.route_spec(Some(&geo_input));
         let proxy_list_missing = (plan.antifilter && !antifilter_ready)
             || plan.proxy_geosites.iter().any(|g| !service_ready.contains(g));

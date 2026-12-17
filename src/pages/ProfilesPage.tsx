@@ -1,3 +1,4 @@
+import { useListPage } from "./useListPage";
 import { useState, useCallback, useRef } from "react";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useFreshData } from "../hooks/useFreshData";
@@ -263,6 +264,8 @@ export default function ProfilesPage() {
   };
   if (sortPing) filtered.sort((a, b) => pingMs(a) - pingMs(b));
 
+  const servers = useListPage(filtered, 6, JSON.stringify([scope, search, sortPing]));
+  const subs = useListPage(subscriptions, 3, "subscriptions");
   return (
     <div key={scope ?? "personal"} className="page-enter">
       {subscription && (
@@ -357,7 +360,8 @@ export default function ProfilesPage() {
       {!subscription && subscriptions.length > 0 && (
         <div className="card" style={{ padding: 6, marginBottom: 12 }}>
           <h2 className="profile-section-title">Подписки</h2>
-          {subscriptions.map((s) => (
+          {subscriptions.length > 3 && subs.pager}
+          {subs.rows.map((s) => (
             <button
               key={s.id}
               className="btn subscription-open"
@@ -376,8 +380,11 @@ export default function ProfilesPage() {
       )}
 
       <h2 className="profile-section-title">{subscription ? "Серверы подписки" : "Мои серверы"}</h2>
-      {visibleProfiles.length > 8 && <input placeholder="Поиск профиля…" value={search} onChange={(e) => setSearch(e.target.value)} />}
+      <div className="program-line list-tools">
+      {(visibleProfiles.length > 6 || search) && <input type="search" placeholder="Поиск профиля…" value={search} onChange={(e) => setSearch(e.target.value)} />}
       {visibleProfiles.length > 1 && <button className="btn" onClick={() => setSortPing((v) => !v)}>{sortPing ? "Исходный порядок" : "По последнему пингу"}</button>}
+      {visibleProfiles.length > 0 && servers.pager}
+      </div>
       {pingAt && <div className="muted">Последний пинг · {new Date(pingAt).toLocaleTimeString()}{scan?.scope === scope ? " · обновляю…" : ""}</div>}
       <div className="card" style={{ padding: visibleProfiles.length ? 6 : 18 }}>
         {visibleProfiles.length === 0 ? (
@@ -387,7 +394,7 @@ export default function ProfilesPage() {
         ) : filtered.length === 0 ? (
           <div className="placeholder">По этому запросу серверы не найдены.</div>
         ) : (
-          filtered.map((p) => {
+          servers.rows.map((p) => {
             const checking = scan?.scope === scope && scan.measured[p.id] === JSON.stringify(p.outbound);
             const result = checking ? scan.results[p.id] : pings[p.id];
             return (
@@ -399,7 +406,7 @@ export default function ProfilesPage() {
                   display: "flex",
                   alignItems: "center",
                   gap: 12,
-                  padding: "10px 12px",
+                  padding: "6px 10px",
                   borderRadius: 8,
                   cursor: "pointer",
                   background: p.id === activeId ? "var(--bg-2)" : "transparent",
@@ -411,8 +418,8 @@ export default function ProfilesPage() {
                   {PROTO_ICON[p.protocol] ?? "•"}
                 </span>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 550 }}>{p.name}</div>
-                  <div className="muted" style={{ fontSize: 12 }}>
+                  <div className="clip-text" title={p.name} style={{ fontWeight: 550 }}>{p.name}</div>
+                  <div className="muted clip-text" title={p.server} style={{ fontSize: 12 }}>
                     {p.protocol} · {p.server}:{p.port} · {transportLabel(p)}
                   </div>
                 </div>

@@ -308,12 +308,29 @@ export interface Service {
   geosite?: string | null;
 }
 
+export interface ProgramRule {
+  executable: string;
+  action: RuleAction;
+  profile?: string | null;
+}
+export interface Program { path: string; system: boolean }
+export interface Flow {
+  id: string;
+  program: string;
+  route: "vpn" | "direct" | "wg" | "other";
+  upload: number;
+  download: number;
+}
+export interface TrafficSnapshot { running: boolean; tun: boolean; flows: Flow[] }
+export const programTraffic = () => invoke<TrafficSnapshot>("program_traffic");
+export const programList = () => invoke<Program[]>("program_list");
+export const programPick = () => invoke<string>("program_pick");
+
 export interface RoutingConfig {
+  programs: ProgramRule[];
   mode: string; // global | direct | rule
   rules: RoutingRule[];
   services: ServiceSel[];
-  region: string | null;
-  geo_action: RuleAction;
   final_action: RuleAction;
   /** Rule mode: the antifilter.download lists go through the VPN. */
   antifilter: boolean;

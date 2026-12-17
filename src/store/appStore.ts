@@ -18,7 +18,8 @@ export type Page =
   | "wireguard"
   | "diagnostics"
   | "logs"
-  | "settings";
+  | "settings"
+  | "statistics";
 
 interface AppState {
   animations: boolean;

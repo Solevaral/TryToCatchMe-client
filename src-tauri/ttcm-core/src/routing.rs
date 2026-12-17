@@ -3,7 +3,7 @@
 //! Modes:
 //!   global — everything through the proxy
 //!   direct — everything direct (proxy off, tunnel still up)
-//!   rule   — private IPs direct; then services + user rules + optional geo,
+//!   rule   — private IPs direct; then programs + services + user rules + optional Antifilter,
 //!            unmatched traffic follows `final_action`.
 //!
 //! Services are additive & editable: each enabled service contributes its
@@ -49,6 +49,14 @@ pub struct ServiceSel {
     pub profile: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ProgramRule {
+    pub executable: String,
+    pub action: String,
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
 /// Outbound tag for traffic pinned to a specific profile.
 pub fn profile_tag(profile_id: &str) -> String {
     format!("via-{profile_id}")
@@ -66,11 +74,6 @@ fn default_true() -> bool {
 fn default_antifilter_final() -> String {
     "direct".to_string()
 }
-fn default_geo_action() -> String {
-    // RU region means "route Russian sites directly" (keep local traffic off the VPN).
-    "direct".to_string()
-}
-
 #[derive(Serialize, Deserialize, Clone)]
 pub struct RoutingConfig {
     #[serde(default = "default_mode")]
@@ -79,11 +82,8 @@ pub struct RoutingConfig {
     pub rules: Vec<Rule>,
     #[serde(default)]
     pub services: Vec<ServiceSel>,
-    /// Region code for geosite/geoip rule-sets, e.g. "ru". None => off.
     #[serde(default)]
-    pub region: Option<String>,
-    #[serde(default = "default_geo_action")]
-    pub geo_action: String,
+    pub programs: Vec<ProgramRule>,
     /// Action for traffic that matches no rule (rule mode only).
     #[serde(default = "default_final")]
     pub final_action: String,
@@ -125,8 +125,7 @@ impl Default for RoutingConfig {
             mode: default_mode(),
             rules: Vec::new(),
             services: Vec::new(),
-            region: None,
-            geo_action: default_geo_action(),
+            programs: Vec::new(),
             final_action: "direct".to_string(),
             antifilter: true,
             antifilter_services: Vec::new(),
@@ -145,8 +144,6 @@ pub struct RouteSpec {
 /// Base URL for SagerNet's compiled rule-sets (.srs).
 const GEOSITE_BASE: &str =
     "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set";
-const GEOIP_BASE: &str = "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set";
-
 /// What a downloaded list file is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GeoKind {
@@ -158,7 +155,7 @@ pub enum GeoKind {
     IpList,
 }
 
-/// A geo rule-set file the app downloads for a region.
+/// A local rule-set file the app downloads.
 #[derive(Clone, Debug)]
 pub struct GeoFile {
     pub tag: String,
@@ -231,8 +228,6 @@ pub fn list_to_rule_set(kind: GeoKind, text: &str) -> Result<String, String> {
 pub struct GeoInput<'a> {
     /// Folder holding the downloaded `.srs` files.
     pub dir: &'a str,
-    /// Region files (geosite + geoip) are present.
-    pub region_ready: bool,
     /// Service geosite names whose files are present (e.g. "google-gemini").
     pub geosites: &'a [String],
     /// antifilter lists are present.
@@ -248,27 +243,6 @@ pub fn service_geo_file(name: &str) -> GeoFile {
         file_name: file,
         kind: GeoKind::Srs,
     }
-}
-
-/// The files needed for a region. NOTE: SagerNet names the per-country domain list
-/// "geosite-category-<code>.srs" (plain "geosite-<code>.srs" is a 404).
-pub fn geo_files(region: &str) -> [GeoFile; 2] {
-    let site = format!("geosite-category-{region}.srs");
-    let ip = format!("geoip-{region}.srs");
-    [
-        GeoFile {
-            tag: format!("geosite-{region}"),
-            url: format!("{GEOSITE_BASE}/{site}"),
-            file_name: site,
-            kind: GeoKind::Srs,
-        },
-        GeoFile {
-            tag: format!("geoip-{region}"),
-            url: format!("{GEOIP_BASE}/{ip}"),
-            file_name: ip,
-            kind: GeoKind::Srs,
-        },
-    ]
 }
 
 /// Build the sing-box route rules for a routing config + the service catalog.
@@ -338,6 +312,23 @@ fn build_rule_mode(cfg: &RoutingConfig, catalog: &[Service], geo: Option<&GeoInp
     // LAN / private IPs always direct.
     rules.push(json!({ "ip_is_private": true, "outbound": "direct" }));
 
+    // A path is more specific than a basename. Keep LAN and tunnel safeguards first.
+    for full_path in [true, false] {
+        for program in &cfg.programs {
+            let exe = program.executable.trim();
+            if exe.is_empty() || (exe.contains('/') || exe.contains('\\')) != full_path {
+                continue;
+            }
+            let key = if full_path { "process_path" } else { "process_name" };
+            let outbound = match (program.action.as_str(), program.profile.as_deref()) {
+                ("proxy", Some(id)) if !id.is_empty() => profile_tag(id),
+                (action @ ("proxy" | "direct" | "block"), _) => action.to_owned(),
+                _ => continue,
+            };
+            rules.push(json!({ (key): [exe], "outbound": outbound }));
+        }
+    }
+
     push_service_rules(&cfg.services, catalog, geo, &mut rules, &mut rule_sets);
 
     // User rules grouped by (kind, action).
@@ -346,8 +337,6 @@ fn build_rule_mode(cfg: &RoutingConfig, catalog: &[Service], geo: Option<&GeoInp
         rules.push(json!({ &kind: values, "outbound": action }));
     }
 
-    // Blocked in Russia (antifilter.download) → VPN. Before the Russian-sites rule:
-    // a blocked .ru site must not go out directly.
     if let Some(g) = geo.filter(|g| cfg.antifilter && g.antifilter_ready) {
         let mut tags = Vec::new();
         for f in antifilter_files() {
@@ -360,29 +349,6 @@ fn build_rule_mode(cfg: &RoutingConfig, catalog: &[Service], geo: Option<&GeoInp
             tags.push(f.tag);
         }
         rules.push(json!({ "rule_set": tags, "outbound": "proxy" }));
-    }
-
-    // Geo rule-sets by region, as LOCAL files the app downloads itself (see
-    // `geo_files`). The core never fetches them, so a blocked/failed download can't
-    // abort startup; without the files the geo rule is simply omitted.
-    let region_geo = geo.filter(|g| g.region_ready);
-    if let (Some(region), Some(g)) = (cfg.region.as_ref().filter(|r| !r.is_empty()), region_geo) {
-        let dir = g.dir;
-        let files = geo_files(region);
-        let mut tags = Vec::new();
-        for f in &files {
-            rule_sets.push(json!({
-                "type": "local",
-                "tag": f.tag,
-                "format": "binary",
-                "path": format!("{}/{}", dir.trim_end_matches(['/', '\\']), f.file_name)
-            }));
-            tags.push(f.tag.clone());
-        }
-        rules.push(json!({
-            "rule_set": tags,
-            "outbound": sanitize_action(&cfg.geo_action)
-        }));
     }
 
     RouteSpec {
@@ -568,21 +534,13 @@ mod tests {
                 Rule { kind: "domain_suffix".into(), value: "test.org".into(), action: "direct".into() },
             ],
             services: vec![ServiceSel { id: "cloudflare".into(), action: "proxy".into(), profile: None }],
-            region: Some("ru".into()),
             final_action: "proxy".into(),
             ..Default::default()
         };
-        let geo = GeoInput { dir: "C:/data/rules", region_ready: true, geosites: &[], antifilter_ready: false };
+        let geo = GeoInput { dir: "C:/data/rules", geosites: &[], antifilter_ready: false };
         let spec = build_route(&cfg, &catalog(), Some(&geo));
-        // private-ip + service + grouped user rule + geo = 4 rules
-        assert_eq!(spec.rules.len(), 4);
-        assert_eq!(spec.rule_sets.len(), 2);
-        assert_eq!(spec.rule_sets[0]["type"], "local");
-        assert_eq!(spec.rule_sets[0]["path"], "C:/data/rules/geosite-category-ru.srs");
-        // Without downloaded files the geo rule is left out instead of failing.
-        let no_geo = build_route(&cfg, &catalog(), None);
-        assert_eq!(no_geo.rules.len(), 3);
-        assert!(no_geo.rule_sets.is_empty());
+        assert_eq!(spec.rules.len(), 3);
+        assert!(spec.rule_sets.is_empty());
         assert_eq!(spec.final_action, "proxy");
         // grouped user rule has both domains
         let user = &spec.rules[2];
@@ -606,7 +564,7 @@ mod tests {
             ..Default::default()
         };
         let names = vec!["google-gemini".to_string()];
-        let geo = GeoInput { dir: "D:/r", region_ready: false, geosites: &names, antifilter_ready: false };
+        let geo = GeoInput { dir: "D:/r", geosites: &names, antifilter_ready: false };
         let spec = build_route(&cfg, &catalog, Some(&geo));
         // private + domain rule + geosite rule, both pinned to the chosen profile
         assert_eq!(spec.rules.len(), 3);
@@ -648,7 +606,7 @@ mod tests {
             ..Default::default()
         };
         let names = vec!["google".to_string(), "google-gemini".to_string()];
-        let geo = GeoInput { dir: "D:/r", region_ready: false, geosites: &names, antifilter_ready: false };
+        let geo = GeoInput { dir: "D:/r", geosites: &names, antifilter_ready: false };
         let spec = build_route(&cfg, &catalog, Some(&geo));
         let pos = |f: &dyn Fn(&Value) -> bool| spec.rules.iter().position(|r| f(r)).unwrap();
         let google_domains = pos(&|r| r["domain_suffix"][0] == "google.com");
@@ -666,29 +624,27 @@ mod tests {
     }
 
     #[test]
-    fn rule_mode_antifilter_before_region() {
+    fn rule_mode_antifilter_after_services() {
         let cfg = RoutingConfig {
             mode: "rule".into(),
             services: vec![ServiceSel { id: "cloudflare".into(), action: "proxy".into(), profile: None }],
-            region: Some("ru".into()),
             ..Default::default()
         };
-        let geo = GeoInput { dir: "D:/r", region_ready: true, geosites: &[], antifilter_ready: true };
+        let geo = GeoInput { dir: "D:/r", geosites: &[], antifilter_ready: true };
         let spec = build_route(&cfg, &catalog(), Some(&geo));
-        // private + service + antifilter + region
-        assert_eq!(spec.rules.len(), 4);
+        // private + service + antifilter
+        assert_eq!(spec.rules.len(), 3);
         assert_eq!(spec.rules[2]["rule_set"], json!(["antifilter-domains", "antifilter-ip"]));
         assert_eq!(spec.rules[2]["outbound"], "proxy");
-        assert_eq!(spec.rules[3]["outbound"], "direct");
         assert_eq!(spec.rule_sets[0]["format"], "source");
         assert_eq!(spec.rule_sets[0]["path"], "D:/r/antifilter-domains.json");
         assert_eq!(spec.final_action, "direct");
 
         // Lists not downloaded yet / turned off — the rule is left out.
         let not_ready = GeoInput { antifilter_ready: false, ..geo };
-        assert_eq!(build_route(&cfg, &catalog(), Some(&not_ready)).rules.len(), 3);
+        assert_eq!(build_route(&cfg, &catalog(), Some(&not_ready)).rules.len(), 2);
         let off = RoutingConfig { antifilter: false, ..cfg.clone() };
-        assert_eq!(build_route(&off, &catalog(), Some(&geo)).rules.len(), 3);
+        assert_eq!(build_route(&off, &catalog(), Some(&geo)).rules.len(), 2);
     }
 
     #[test]

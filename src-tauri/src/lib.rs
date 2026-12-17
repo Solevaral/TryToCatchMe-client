@@ -19,6 +19,7 @@ pub mod geo;
 pub mod hostlink;
 pub mod library;
 pub mod pingall;
+mod programs;
 pub mod platform;
 pub mod monitor;
 pub mod profiles;
@@ -163,6 +164,9 @@ pub fn run() {
             commands::is_admin,
             commands::relaunch_admin,
             commands::diag_run,
+            programs::program_list,
+            programs::program_pick,
+            programs::program_traffic,
             pingall::profiles_ping_all,
             pingall::recommend_service_server,
         ])

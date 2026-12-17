@@ -254,7 +254,7 @@ pub async fn geo_refresh(app: AppHandle) -> GeoRefreshResult {
     if files.is_empty() {
         return result(
             false,
-            "Нечего обновлять: нет списков antifilter, выбранного региона и сервисов с полным списком доменов (нужен режим «Antifilter» или «Rule»)".into(),
+            "В режиме Rule включите Antifilter или сервис с полным списком доменов.".into(),
         );
     }
     let running = app.state::<CoreState>().vpn_connected();

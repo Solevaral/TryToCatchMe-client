@@ -2,7 +2,7 @@
 //!
 //! The service catalog is seeded from a bundled preset list and then editable by the
 //! user (add/remove addresses, custom services, reset-to-default). The routing config
-//! (mode, rules, enabled services, region) is translated to sing-box route rules by
+//! (mode, rules, enabled services, programs) is translated to sing-box route rules by
 //! `ttcm_core::routing` on connect.
 
 use std::fs;
@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
-use ttcm_core::routing::{antifilter_files, build_route, geo_files, service_geo_file, GeoFile, GeoInput, RouteSpec, RoutingConfig, Service};
+use ttcm_core::routing::{antifilter_files, build_route, service_geo_file, GeoFile, GeoInput, RouteSpec, RoutingConfig, Service};
 
 const DEFAULT_PRESETS: &str = include_str!("../../resources/service-presets.json");
 const SERVICE_LIBRARY: &str = include_str!("../../resources/service-library.json");
@@ -242,7 +242,6 @@ fn migrate(p: &mut Persisted) -> bool {
 /// Extra resources the routing needs (see `RoutingStore::plan`).
 #[derive(Default, Clone)]
 pub struct RoutePlan {
-    pub region: Option<String>,
     /// Geosite lists backing enabled services, e.g. "google".
     pub service_geosites: Vec<String>,
     /// The subset of `service_geosites` whose traffic must go through the VPN.
@@ -254,13 +253,9 @@ pub struct RoutePlan {
 }
 
 impl RoutePlan {
-    pub fn region_files(&self) -> Vec<GeoFile> {
-        self.region.as_deref().map(|r| geo_files(r).to_vec()).unwrap_or_default()
-    }
-
     /// Every geo file the routing needs.
     pub fn files(&self) -> Vec<GeoFile> {
-        let mut files = self.region_files();
+        let mut files = Vec::new();
         files.extend(self.service_geosites.iter().map(|n| service_geo_file(n)));
         if self.antifilter {
             files.extend(antifilter_files());
@@ -285,6 +280,29 @@ fn default_catalog() -> Vec<Service> {
     serde_json::from_str(DEFAULT_PRESETS).unwrap_or_default()
 }
 
+fn empty_routing() -> Persisted {
+    Persisted {
+        config: RoutingConfig::default(),
+        catalog: Vec::new(),
+        presets_version: PRESETS_VERSION,
+        library_base: Vec::new(),
+    }
+}
+
+// Save the service and its initial selection in the same transaction.
+// Editing an existing service must preserve disabled status and server pins.
+fn put_service(p: &mut Persisted, svc: Service) {
+    if let Some(existing) = p.catalog.iter_mut().find(|s| s.id == svc.id) {
+        *existing = svc;
+        return;
+    }
+    p.config.services.retain(|s| s.id != svc.id);
+    p.config.services.push(ttcm_core::routing::ServiceSel {
+        id: svc.id.clone(), action: "proxy".into(), profile: None,
+    });
+    p.catalog.push(svc);
+}
+
 impl RoutingStore {
     fn file(app: &AppHandle) -> Result<PathBuf, String> {
         let dir = app
@@ -303,15 +321,7 @@ impl RoutingStore {
                 }
             }
         }
-        let mut p = data.unwrap_or_else(|| Persisted {
-            config: RoutingConfig::default(),
-            catalog: Vec::new(),
-            presets_version: PRESETS_VERSION,
-            library_base: Vec::new(),
-        });
-        if p.catalog.is_empty() {
-            p.catalog = default_catalog();
-        }
+        let mut p = data.unwrap_or_else(empty_routing);
         let before = p.clone();
         let changed = migrate(&mut p) | p.config.migrate_antifilter_mode();
         if changed {
@@ -327,12 +337,7 @@ impl RoutingStore {
 
     fn with<R>(&self, f: impl FnOnce(&mut Persisted) -> R) -> R {
         let mut g = self.inner.lock();
-        let p = g.get_or_insert_with(|| Persisted {
-            config: RoutingConfig::default(),
-            catalog: default_catalog(),
-            presets_version: PRESETS_VERSION,
-            library_base: Vec::new(),
-        });
+        let p = g.get_or_insert_with(empty_routing);
         f(p)
     }
 
@@ -357,13 +362,7 @@ impl RoutingStore {
     }
 
     pub fn upsert_service(&self, app: &AppHandle, svc: Service) -> Result<(), String> {
-        self.update(app, |p| {
-            if let Some(existing) = p.catalog.iter_mut().find(|s| s.id == svc.id) {
-                *existing = svc;
-            } else {
-                p.catalog.push(svc);
-            }
-        })
+        self.update(app, |p| put_service(p, svc))
     }
 
     pub fn remove_service(&self, app: &AppHandle, id: &str) -> Result<(), String> {
@@ -383,15 +382,25 @@ impl RoutingStore {
     /// What the current routing needs beyond the active profile: geo lists to download
     /// and profiles that some services are pinned to (rule mode only).
     pub fn plan(&self) -> RoutePlan {
+        self.plan_for_capture(false)
+    }
+
+    pub fn plan_for_capture(&self, tun: bool) -> RoutePlan {
         self.with(|p| {
             if p.config.mode != "rule" {
                 return RoutePlan::default();
             }
             let mut plan = RoutePlan {
-                region: p.config.region.clone().filter(|r| !r.is_empty()),
                 antifilter: p.config.antifilter,
                 ..Default::default()
             };
+            for program in p.config.programs.iter().filter(|_| tun) {
+                if let Some(id) = program.profile.as_ref().filter(|id| !id.is_empty()) {
+                    if program.action == "proxy" && !plan.pinned_profiles.contains(id) {
+                        plan.pinned_profiles.push(id.clone());
+                    }
+                }
+            }
             for sel in &p.config.services {
                 let Some(svc) = p.catalog.iter().find(|s| s.id == sel.id) else { continue };
                 if let Some(g) = &svc.geosite {
@@ -423,6 +432,36 @@ impl RoutingStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_catalog_stays_empty_until_a_service_is_added() {
+        let store = RoutingStore::default();
+        assert!(store.snapshot().catalog.is_empty());
+        assert!(store.snapshot().config.services.is_empty());
+        assert!(!library().is_empty());
+        let mut p = empty_routing();
+        sync_with_library(&mut p, &library());
+        assert!(p.catalog.is_empty());
+        put_service(&mut p, library().remove(0));
+        assert_eq!(p.config.services[0].id, p.catalog[0].id);
+        assert_eq!(p.config.services[0].action, "proxy");
+        assert!(p.config.services[0].profile.is_none());
+    }
+
+    #[test]
+    fn custom_service_edit_preserves_selection() {
+        let mut p = empty_routing();
+        let item = svc("custom", "Custom", &["demo.invalid"]);
+        put_service(&mut p, item.clone());
+        assert_eq!(p.config.services.len(), 1);
+        p.config.services[0].profile = Some("chosen".into());
+        put_service(&mut p, item.clone());
+        assert_eq!(p.config.services[0].profile.as_deref(), Some("chosen"));
+        p.config.services.clear();
+        put_service(&mut p, item);
+        assert!(p.config.services.is_empty());
+        assert_eq!(p.catalog.len(), 1);
+    }
 
     #[test]
     fn direct_services_also_download_their_domain_lists() {

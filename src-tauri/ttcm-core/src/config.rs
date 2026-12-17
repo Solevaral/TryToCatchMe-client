@@ -49,7 +49,7 @@ pub struct GenOptions {
     pub log_level: String,
     /// sing-box `route.rules` (built by the routing layer).
     pub route_rules: Vec<Value>,
-    /// sing-box `route.rule_set` entries (geosite/geoip).
+    /// sing-box `route.rule_set` entries for service and Antifilter lists.
     pub rule_sets: Vec<Value>,
     /// `route.final` outbound tag when nothing matches.
     pub final_action: String,
@@ -339,6 +339,7 @@ pub fn generate(opts: &GenOptions) -> Value {
         (
             opts.route_rules
                 .iter()
+                .filter(|r| opts.tun || (r.get("process_name").is_none() && r.get("process_path").is_none()))
                 .map(|r| match r["outbound"].as_str() {
                     Some(t) if t.starts_with("via-") && !known(t) => {
                         let mut r = r.clone();
@@ -455,6 +456,9 @@ pub fn generate(opts: &GenOptions) -> Value {
     route.insert("rules".into(), json!(rules));
     if !rule_sets.is_empty() {
         route.insert("rule_set".into(), json!(rule_sets));
+    }
+    if opts.tun {
+        route.insert("find_process".into(), json!(true));
     }
     route.insert("final".into(), json!(final_tag));
     route.insert("auto_detect_interface".into(), json!(true));
@@ -704,7 +708,6 @@ mod tests {
                 if flags & 128 == 0 { opts.proxy_outbound = None; }
                 let routing = crate::routing::RoutingConfig {
                     mode: mode.into(),
-                    region: Some("ru".into()),
                     services: vec![crate::routing::ServiceSel { id: "service".into(), action: "proxy".into(), profile: Some("p2".into()) }],
                     rules: vec![
                         crate::routing::Rule { kind: "domain".into(), value: "blocked.invalid".into(), action: "block".into() },
@@ -717,7 +720,7 @@ mod tests {
                     domains: vec!["example.invalid".into()], ip_cidrs: vec![], geosite: Some("custom".into()),
                 }];
                 let geosites = vec!["custom".into()];
-                let geo = crate::routing::GeoInput { dir: "rules", region_ready: true, geosites: &geosites, antifilter_ready: true };
+                let geo = crate::routing::GeoInput { dir: "rules", geosites: &geosites, antifilter_ready: true };
                 let spec = crate::routing::build_route(&routing, &catalog, Some(&geo));
                 opts.route_rules = spec.rules;
                 opts.rule_sets = spec.rule_sets;
@@ -757,6 +760,34 @@ mod tests {
 
     fn proxy() -> Value {
         json!({ "type": "vless", "tag": "proxy", "server": "a.com", "server_port": 443, "uuid": "u" })
+    }
+
+    #[test]
+    fn programs_are_tun_only_and_paths_precede_names_and_domains() {
+        let config: crate::routing::RoutingConfig = serde_json::from_value(json!({
+            "programs": [
+                {"executable":"test.exe","action":"block"},
+                {"executable":"C:/Apps/test.exe","action":"proxy","profile":"dev"},
+                {"executable":"game.exe","action":"direct"}
+            ],
+            "rules":[{"kind":"domain","value":"example.org","action":"direct"}]
+        })).unwrap();
+        let spec = crate::routing::build_route(&config, &[], None);
+        assert_eq!(spec.rules[0]["ip_is_private"], true);
+        assert_eq!(spec.rules[1]["outbound"], "via-dev");
+        assert_eq!(spec.rules[2]["process_name"][0], "test.exe");
+        assert_eq!(spec.rules[3]["outbound"], "direct");
+        assert!(spec.rules[4].get("domain").is_some());
+        let mut opts = GenOptions { proxy_outbound: Some(proxy()), route_rules: spec.rules, ..Default::default() };
+        opts.tun = false;
+        let off = generate(&opts);
+        assert!(!off["route"].to_string().contains("process"));
+        opts.tun = true;
+        let on = generate(&opts);
+        assert_eq!(on["route"]["find_process"], true);
+        let rules = on["route"]["rules"].as_array().unwrap();
+        assert!(rules.iter().any(|r| r["process_name"][0] == "test.exe" && r["action"] == "reject"));
+        assert!(rules.iter().any(|r| r["process_path"][0] == "C:/Apps/test.exe" && r["outbound"] == "proxy"));
     }
 
     fn only_youtube() -> GenOptions {

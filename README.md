@@ -26,11 +26,10 @@ installer and a Linux AppImage.
   passing traffic.
 
 ### Routing
-- **Global / Direct / Rule** modes. In Rule mode, besides services: Russian sites can bypass the VPN (geosite/geoip-ru), and the [antifilter.download](https://antifilter.download/) lists — what is blocked in Russia (community domains + blocked IP subnets) — go through the VPN; both lists are downloaded and refreshed daily by the app.
-- **Services** — an additive, editable catalog (Google + Gemini, YouTube, Cloudflare,
-  Telegram, Discord, Steam, Netflix, …) plus a searchable library of 30 more
-  (ChatGPT, Claude, X, Instagram, Spotify, GitHub, …). Each service is
-  *through VPN*, *direct* or *blocked*, and you can add or remove its domains/IPs.
+- **Global / Direct / Rule** modes. Rule mode supports optional Antifilter lists.
+- **Programs** — in Rule mode with TUN, select an executable by name or full path and choose a route. Paths take priority over names and programs take priority over service rules.
+- **Statistics** — live traffic by program and route. Totals cover open connections only.
+- **Services** — new installations start with an empty list. Add a custom service or choose one from the searchable library. New entries use the active VPN by default. Reload the profile manually to apply changes.
 - **Community lists behind services** — Google, OpenAI and Anthropic are also backed
   by the sing-geosite lists, so new subdomains are covered without manual edits.
 - **A server per service** — pin any service to a specific profile while everything
@@ -40,9 +39,6 @@ installer and a Linux AppImage.
   country.
 - **Order-independent rules** — narrower services always match before broader ones,
   whatever order they were added in.
-- **Region lists** — geosite/geoip by region (e.g. RU sites direct). Lists are
-  downloaded by the app itself (through the VPN first, then directly), validated, and
-  kept if a later update fails, so a blocked download never breaks connecting.
 - Private/LAN addresses always go direct.
 
 ### Traffic capture
@@ -97,7 +93,7 @@ src-tauri/               Rust backend (Tauri 2)
     routing/             service catalog, routing store, migrations
     profiles/            profile storage
     settings/            persisted settings
-    geo/                 geosite / geoip list downloads
+    geo/                 service and Antifilter list downloads
     sysproxy/            OS system proxy (snapshot / apply / restore)
     diag/                network chain and service diagnostics
     monitor/             auto-failover

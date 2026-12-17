@@ -404,7 +404,7 @@ export default function WireGuardPage() {
           </button>
         </div>
         <div className="muted" style={{ fontSize: 12, margin: "6px 0 12px" }}>
-          «Прямой» — всё, что не идёт через VPN: сайты не из сервисов, российские сайты, игры.
+          «Прямой» — всё, что не идёт через VPN: например, сайты вне сервисов и игры.
           Локальная сеть всегда остаётся локальной. Сервисы «через VPN» работают как раньше.
         </div>
         <label style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>

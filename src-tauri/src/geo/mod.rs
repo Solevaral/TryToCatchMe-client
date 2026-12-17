@@ -1,4 +1,4 @@
-//! Geo rule-set (geosite/geoip) downloads, done by the app — not by sing-box.
+//! Service and Antifilter rule-set downloads, done by the app — not by sing-box.
 //!
 //! Files live in `<app config>/rules/` and are referenced as LOCAL rule-sets, so a failed
 //! download can never abort the core. A download tries through the VPN first (the ISP

@@ -1,3 +1,5 @@
+import { useListPage } from "./useListPage";
+import ProgramRules from "./ProgramRules";
 import { useEffect, useState, useRef } from "react";
 import {
   routingGet,
@@ -42,7 +44,7 @@ export default function RoutingPage() {
   const [reloadState, setReloadState] = useState<"" | "..." | "ok" | "off">("");
   const [geoState, setGeoState] = useState<"" | "...">("");
   const [geoResult, setGeoResult] = useState<{ ok: boolean; message: string } | null>(null);
-  const [geoFrom, setGeoFrom] = useState<"ru" | "antifilter">("ru");
+  const [addedService, setAddedService] = useState("");
   const [settings, setSettings] = useState<Settings | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const saving = useRef(false);
@@ -122,6 +124,7 @@ export default function RoutingPage() {
     setReloadState("...");
     try {
       await coreRestart();
+      setAddedService("");
       setReloadState("ok");
     } catch (e) {
       useAppStore.getState().setLastError(String(e));
@@ -130,6 +133,12 @@ export default function RoutingPage() {
     setTimeout(() => setReloadState(""), 1800);
   }
 
+  const [serviceQuery, setServiceQuery] = useState("");
+  const [onlyActive, setOnlyActive] = useState(false);
+  const services = useListPage(catalog.filter(s =>
+    (!onlyActive || config?.services.some(item => item.id === s.id)) &&
+    s.name.toLowerCase().includes(serviceQuery.trim().toLowerCase())
+  ), 6, JSON.stringify([serviceQuery, onlyActive]));
   if (!config) return <div className="placeholder">Загрузка…</div>;
 
   const setMode = (mode: string) => persist({ ...config, mode });
@@ -186,8 +195,7 @@ export default function RoutingPage() {
     }
   }
 
-  async function refreshLists(from: "ru" | "antifilter") {
-    setGeoFrom(from);
+  async function refreshLists() {
     setGeoState("...");
     setGeoResult(null);
     try {
@@ -198,15 +206,13 @@ export default function RoutingPage() {
     setGeoState("");
   }
 
-  // Одна кнопка на карточку, скачивает все включённые списки (RU и antifilter).
-  const anyLists = !!config.region || config.antifilter;
-  const refreshButton = (from: "ru" | "antifilter", title: string) => (
-    <button className="btn" style={{ padding: "4px 10px" }} disabled={!anyLists || geoState === "..."} onClick={() => refreshLists(from)} title={title}>
-      {geoState === "..." && geoFrom === from ? "Скачиваю…" : "↻ Обновить списки"}
+  const refreshButton = (title: string) => (
+    <button className="btn" style={{ padding: "4px 10px" }} disabled={!config.antifilter || geoState === "..."} onClick={refreshLists} title={title}>
+      {geoState === "..." ? "Скачиваю…" : "↻ Обновить списки"}
     </button>
   );
 
-  const refreshResult = (from: "ru" | "antifilter") => geoFrom === from && geoResult && (
+  const refreshResult = geoResult && (
     <div
       style={{
         fontSize: 12,
@@ -222,11 +228,19 @@ export default function RoutingPage() {
 
   async function saveService(svc: Service) {
     await serviceUpsert(svc);
+    if (!editing?.id) showAdded(svc);
     setEditing(null);
     await reload();
   }
+  function showAdded(svc: Service) {
+    setServiceQuery("");
+    setOnlyActive(false);
+    services.jump(Math.floor(catalog.length / 6), JSON.stringify(["", false]));
+    setAddedService(svc.name);
+  }
   async function addFromLibrary(svc: Service) {
     await serviceUpsert(svc);
+    showAdded(svc);
     await reload();
   }
   async function removeFromCatalog(id: string) {
@@ -234,11 +248,8 @@ export default function RoutingPage() {
     await serviceRemove(id);
     await reload();
   }
-  // The library was applied to the user's services: show them and use them right away.
   async function afterSync(changed: boolean) {
-    if (!changed) return;
-    await reload();
-    if (status === "connected") await reloadProfile();
+    if (changed) await reload();
   }
   async function syncServices() {
     setSyncing(true);
@@ -358,6 +369,8 @@ export default function RoutingPage() {
 
       {config.mode === "rule" && (
         <>
+          <ProgramRules rules={config.programs} profiles={profiles} tun={!!settings?.capture_tun}
+            save={(programs) => persist({ ...config, programs })} />
           {/* Services */}
           <div className="card" style={{ marginBottom: 16 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
@@ -393,8 +406,17 @@ export default function RoutingPage() {
                 {syncResult.message}
               </div>
             )}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))", gap: 10 }}>
-              {catalog.map((svc) => {
+            {addedService && <div role="status" className="program-note">
+              «{addedService}» добавлен с маршрутом через VPN. Изменения применятся при следующем подключении или перезагрузке профиля.
+            </div>}
+            {catalog.length === 0 ? <div className="program-note">Добавьте сервис из библиотеки или создайте свой. Он сразу будет выбран для VPN.</div> : <>
+            <div className="program-line list-tools">
+              <input type="search" placeholder="Поиск сервиса" value={serviceQuery} onChange={e => setServiceQuery(e.target.value)} />
+              <label><input type="checkbox" checked={onlyActive} onChange={e => setOnlyActive(e.target.checked)} /> Включённые</label>
+              {services.pager}
+            </div>
+            <div className="service-grid">
+              {services.rows.map((svc) => {
                 const on = serviceEnabled(svc.id);
                 return (
                   <div
@@ -475,41 +497,16 @@ export default function RoutingPage() {
                 );
               })}
             </div>
-          </div>
-
-          {/* Region / geo */}
-          <div className="card" style={{ marginBottom: 16 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-              <div style={{ fontWeight: 600 }}>Российские сайты</div>
-              {refreshButton("ru", "Скачать свежие списки (через VPN, при неудаче — напрямую). Старые списки остаются, если скачать не удалось.")}
-            </div>
-            {refreshResult("ru")}
-            <label style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
-              <input
-                type="checkbox"
-                checked={config.region === "ru"}
-                onChange={(e) =>
-                  persist({ ...config, region: e.target.checked ? "ru" : null, geo_action: "direct" })
-                }
-              />
-              <span>
-                Российские сайты — мимо VPN (напрямую)
-                <div className="muted" style={{ fontSize: 12 }}>
-                  Банки, госуслуги и прочие RU-ресурсы идут в обход туннеля (списки
-                  geosite-category-ru / geoip-ru). Остальной трафик — по правилу ниже.
-                  Списки скачиваются через VPN и кэшируются (обновляются раз в сутки).
-                </div>
-              </span>
-            </label>
+            </>}
           </div>
 
           {/* Antifilter */}
           <div className="card" style={{ marginBottom: 16 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
               <div style={{ fontWeight: 600 }}>Antifilter</div>
-              {refreshButton("antifilter", "Скачать свежие списки (через VPN, при неудаче — напрямую). Старые списки остаются, если скачать не удалось.")}
+              {refreshButton("Скачать свежие списки (через VPN, при неудаче — напрямую). Старые списки остаются, если скачать не удалось.")}
             </div>
-            {refreshResult("antifilter")}
+            {refreshResult}
             <label style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
               <input
                 type="checkbox"
@@ -520,8 +517,7 @@ export default function RoutingPage() {
                 Списки с сайта <ExtLink url="https://antifilter.download/">antifilter.download</ExtLink> — через VPN
                 <div className="muted" style={{ fontSize: 12 }}>
                   Заблокированное в России: домены, отобранные сообществом, и заблокированные
-                  IP-подсети (allyouneed). Идут через туннель раньше российских сайтов, поэтому
-                  заблокированный .ru-сайт тоже пойдёт через VPN. Сервисов, которые сами закрыты
+                  IP-подсети (allyouneed). Сервисов, которые сами закрыты
                   для России (Duolingo, Fandom), и замедленного YouTube в списках нет — включите
                   их в «Сервисах». Списки скачиваются через VPN и кэшируются (обновляются раз в сутки).
                 </div>
@@ -692,6 +688,7 @@ function LibraryModal({
             <button className="btn" style={{ padding: "3px 10px" }} onClick={onClose}>✕</button>
           </div>
         </div>
+        <div className="program-note" style={{marginBottom:10}}>Новые сервисы сразу включаются для VPN. Перезагрузите профиль вручную, когда закончите выбор.</div>
         {refreshMsg && (
           <div
             className={refreshMsg.ok ? "muted" : undefined}

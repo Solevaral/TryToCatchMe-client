@@ -216,7 +216,7 @@ mod tests {
             json!({ "domain_suffix": ["claude.ai", "anthropic.com"], "outbound": "proxy" }),
             json!({ "domain_suffix": ["direct.claude.ai"], "outbound": "direct" }),
             json!({ "rule_set": ["antifilter-domains", "antifilter-ip"], "outbound": "proxy" }),
-            json!({ "rule_set": ["geosite-category-ru"], "outbound": "direct" }),
+            json!({ "rule_set": ["svc-geosite-example"], "outbound": "direct" }),
         ]
     }
 

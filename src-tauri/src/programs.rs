@@ -155,7 +155,7 @@ pub async fn program_traffic(
     let status = core.status();
     let flows = if status.running {
         tauri::async_runtime::spawn_blocking(|| {
-            let body = crate::diag::clash_get("/connections", 1500).ok_or("Ядро не ответило")?;
+            let body = crate::network::clash_get("/connections", 1500).ok_or("Ядро не ответило")?;
             flows(&body)
         })
         .await

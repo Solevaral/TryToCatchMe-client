@@ -3,7 +3,6 @@
 //! Icon states: connected (green up), error (red down), idle (blue right).
 //! Right-click menu:
 //!   • Подключить / Отключить — toggles the VPN depending on current state
-//!   • Диагностика — shows the window and asks the UI to run diagnostics
 //!   • Выйти — stops the core first (reverts the OS system proxy) then exits,
 //!     so no dead proxy fallback is left behind.
 //!
@@ -28,10 +27,9 @@ pub struct TrayMenu {
 
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let toggle = MenuItem::with_id(app, "toggle", "Подключить", true, None::<&str>)?;
-    let diag = MenuItem::with_id(app, "diag", "Диагностика", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Выйти", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&toggle, &sep, &diag, &quit])?;
+    let menu = Menu::with_items(app, &[&toggle, &sep, &quit])?;
 
     app.state::<TrayMenu>().toggle.lock().replace(toggle);
 
@@ -42,10 +40,6 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "toggle" => toggle_vpn(app),
-            "diag" => {
-                show_main(app);
-                let _ = app.emit("app://run-diagnostics", ());
-            }
             "quit" => quit_app(app),
             _ => {}
         })

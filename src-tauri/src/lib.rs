@@ -6,7 +6,7 @@
 //!   links    — vless/vmess/ss/trojan/hysteria2/subscription parsers
 //!   clash    — Clash API client for traffic/logs
 //!   routing  — routing model + service presets
-//!   diag     — network chain diagnostics
+//!   network  — shared network helpers
 //!   monitor  — auto-failover between profiles
 //!   platform — OS-specific bits (elevation, wintun)
 
@@ -14,7 +14,7 @@ pub mod applog;
 pub mod clash;
 pub mod commands;
 pub mod core;
-pub mod diag;
+mod network;
 pub mod geo;
 pub mod hostlink;
 pub mod library;
@@ -167,7 +167,6 @@ pub fn run() {
             wireguard::wg_migrate,
             commands::is_admin,
             commands::relaunch_admin,
-            commands::diag_run,
             programs::program_list,
             programs::program_pick,
             programs::program_traffic,

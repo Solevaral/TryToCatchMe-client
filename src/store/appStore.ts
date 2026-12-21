@@ -16,7 +16,6 @@ export type Page =
   | "profiles"
   | "routing"
   | "wireguard"
-  | "diagnostics"
   | "logs"
   | "settings"
   | "statistics";
@@ -24,9 +23,6 @@ export type Page =
 interface AppState {
   animations: boolean;
   setAnimations: (enabled: boolean) => void;
-  diagnosticsRequested: boolean;
-  requestDiagnostics: () => void;
-  consumeDiagnostics: () => void;
   page: Page;
   setPage: (p: Page) => void;
 
@@ -61,9 +57,6 @@ export const useAppStore = create<AppState>((set) => ({
       // The preference still applies for this session if storage is unavailable.
     }
   },
-  diagnosticsRequested: false,
-  requestDiagnostics: () => set({ diagnosticsRequested: true }),
-  consumeDiagnostics: () => set({ diagnosticsRequested: false }),
   page: "profiles",
   setPage: (page) => set({ page }),
 

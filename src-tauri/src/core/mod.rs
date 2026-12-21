@@ -541,7 +541,6 @@ impl CoreState {
             provider_service_domains: provider_service_domains.clone(),
             provider_service_cidrs: provider_service_cidrs.clone(),
             ipv4_only,
-            udp_independent_nat: settings.udp_independent_nat_on(),
             // `info` logs every connection — real CPU cost in TUN mode.
             log_level: if settings.verbose_logs { "info".into() } else { "warn".into() },
         };
@@ -640,7 +639,7 @@ impl CoreState {
             // Hysteria2 работает по UDP (QUIC): его режет провайдер или zapret.
             let hy2_server = (ob["type"] == "hysteria2").then(|| ob["server"].as_str().unwrap_or("").to_string());
             if let Some(server) = &hy2_server {
-                if crate::diag::zapret_running() {
+                if crate::network::zapret_running() {
                     app_error(
                         app,
                         format!("Запущен zapret (winws.exe): с Game Filter или IPSet «Все адреса» он может ломать UDP-соединение Hysteria2. Если сервер не отвечает — добавьте {server} в исключения IP zapret или выберите сервер VLESS."),
@@ -819,7 +818,7 @@ fn warm_up(app: &AppHandle, pinned_tags: Vec<String>, hy2_server: Option<String>
     // Servers that services are pinned to pay the same first-connection cost.
     for tag in pinned_tags {
         std::thread::spawn(move || {
-            let _ = crate::diag::clash_delay_via(&tag, "http://www.gstatic.com/generate_204", 15000);
+            let _ = crate::network::clash_delay_via(&tag, "http://www.gstatic.com/generate_204", 15000);
         });
     }
     let generation = app.state::<CoreState>().inner.lock().generation;
@@ -834,7 +833,7 @@ fn warm_up(app: &AppHandle, pinned_tags: Vec<String>, hy2_server: Option<String>
                 let _ = app.emit("vpn://warm", "done".to_string());
                 return;
             }
-            if crate::diag::clash_delay("http://www.gstatic.com/generate_204", 8000).is_some() {
+            if crate::network::clash_delay("http://www.gstatic.com/generate_204", 8000).is_some() {
                 let core = app.state::<CoreState>();
                 let _op = core.op.lock();
                 if core.inner.lock().generation != generation { return; }
@@ -857,7 +856,7 @@ fn warm_up(app: &AppHandle, pinned_tags: Vec<String>, hy2_server: Option<String>
         };
         app_error(
             &app,
-            format!("Туннель поднят, но трафик через сервер не проходит уже 30 с — проверьте профиль (сервер может не работать) или запустите «Диагностику».{hint}"),
+            format!("Туннель поднят, но трафик через сервер не проходит уже 30 с — проверьте профиль.{hint}"),
         );
     });
 }

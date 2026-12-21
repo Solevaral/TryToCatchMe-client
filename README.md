@@ -22,8 +22,7 @@ installer and a Linux AppImage.
 - VLESS + Reality / TLS, VMess, Trojan, Shadowsocks (SIP002) with TCP, WebSocket,
   gRPC, HTTP/2, HTTPUpgrade and QUIC transports; Hysteria2 (incl. Salamander obfs).
 - Latency test per profile, one active profile, links kept for re-parsing.
-- **Auto-failover** — switches to the next profile when the active server stops
-  passing traffic.
+- **Auto-failover** — switches servers within a subscription when Auto is enabled.
 
 ### Routing
 - **Global / Direct / Rule** modes. Rule mode supports optional Antifilter lists.
@@ -63,13 +62,6 @@ installer and a Linux AppImage.
   direct ones via the system resolver — no DNS leaks to the ISP, and a broken proxy
   can't take down direct sites.
 - Optional QUIC / UDP 443 block, so traffic falls back to TLS over TCP.
-
-### Diagnostics
-- **Network chain check** — PC → gateway → ISP → VPN server → tunnel → targets, with a
-  verdict on where it breaks, telling DPI/throttling apart from a dead server.
-- Targets are checked both directly and *through* the tunnel.
-- **Service checks along the real route** — the active exit IP, the country Google
-  sees for Google + Gemini, and whether Claude and ChatGPT accept that region.
 - **Tunnel warm-up** after connecting (active and pinned servers), shown in the
   sidebar, so the first page doesn't hang.
 
@@ -78,7 +70,7 @@ installer and a Linux AppImage.
 - **Quiet by default** — the core only reports warnings and errors; a "verbose logs"
   switch streams every connection for troubleshooting (thousands of lines a second in
   TUN mode, so the UI batches them and drops the overflow).
-- Connect / disconnect / restart from the sidebar; connect, disconnect and diagnostics
+- Connect / disconnect / restart from the sidebar; connect and disconnect
   from the tray, whose icon reflects the connection state; close-to-tray; autostart;
   dark theme.
 
@@ -95,7 +87,7 @@ src-tauri/               Rust backend (Tauri 2)
     settings/            persisted settings
     geo/                 service and Antifilter list downloads
     sysproxy/            OS system proxy (snapshot / apply / restore)
-    diag/                network chain and service diagnostics
+    network.rs           shared network helpers
     monitor/             auto-failover
     tray/                system tray
     platform/            OS-specific integration

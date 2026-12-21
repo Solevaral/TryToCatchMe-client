@@ -1,4 +1,4 @@
-//! Persisted application settings (security toggles, auto-failover).
+//! Persisted application settings.
 
 use std::fs;
 use std::path::PathBuf;
@@ -42,17 +42,6 @@ mod tests {
         assert!(s.block_quic);
         assert!(s.repair_port().is_none());
     }
-
-    #[test]
-    fn experimental_toggles_require_both_flags() {
-        for experimental in [false, true] {
-            for enabled in [false, true] {
-                let s = Settings { experimental, auto_switch: enabled, udp_independent_nat: enabled, ..Default::default() };
-                assert_eq!(s.auto_switch_on(), experimental && enabled);
-                assert_eq!(s.udp_independent_nat_on(), experimental && enabled);
-            }
-        }
-    }
 }
 
 fn default_proxy_port() -> u16 {
@@ -67,17 +56,10 @@ pub struct Settings {
     /// Block QUIC / UDP:443.
     #[serde(default)]
     pub block_quic: bool,
-    /// Auto-switch to the next profile when the active one fails. Works only with
-    /// `experimental` on.
-    #[serde(default)]
-    pub auto_switch: bool,
     #[serde(default)]
     pub startup_ping: bool,
     #[serde(default)]
     pub startup_update: bool,
-    /// Experimental features (auto-switch between profiles).
-    #[serde(default)]
-    pub experimental: bool,
     /// TUN capture mode (all system traffic via a virtual adapter; needs admin).
     #[serde(default)]
     pub capture_tun: bool,
@@ -125,10 +107,6 @@ pub struct Settings {
     /// on "Подключение…").
     #[serde(default)]
     pub tun_system_proxy: bool,
-    /// TUN: endpoint-independent NAT for UDP (games see "moderate" NAT, not "strict").
-    /// Works only with `experimental` on.
-    #[serde(default)]
-    pub udp_independent_nat: bool,
     /// The migration to the built-in tunnel was accepted (the old interface options are
     /// kept for rollbacks, just not offered again).
     #[serde(default)]
@@ -150,10 +128,8 @@ impl Default for Settings {
         Settings {
             dns_doh: true,
             block_quic: false,
-            auto_switch: false,
             startup_ping: false,
             startup_update: false,
-            experimental: false,
             capture_tun: false,
             proxy_port: default_proxy_port(),
             verbose_logs: false,
@@ -167,7 +143,6 @@ impl Default for Settings {
             provider_services: Vec::new(),
             ipv4_only: false,
             tun_system_proxy: false,
-            udp_independent_nat: false,
             wg_migrated: false,
         }
     }
@@ -183,16 +158,6 @@ impl Settings {
         let error = ttcm_core::config::validate_ports(self.proxy_port, 9090, cfg!(target_os = "linux")).err()?;
         self.proxy_port = default_proxy_port();
         Some(format!("{error}. Используется порт {}", self.proxy_port))
-    }
-
-    /// Auto-switch is an experimental feature: off unless both toggles are on.
-    pub fn auto_switch_on(&self) -> bool {
-        self.experimental && self.auto_switch
-    }
-
-    /// Independent UDP NAT is an experimental feature too.
-    pub fn udp_independent_nat_on(&self) -> bool {
-        self.experimental && self.udp_independent_nat
     }
 }
 

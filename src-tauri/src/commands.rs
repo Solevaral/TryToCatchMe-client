@@ -3,7 +3,6 @@
 
 use crate::clash::ClashStreams;
 use crate::core::{CoreState, CoreStatus};
-use crate::diag::{self, DiagInput, DiagReport};
 use crate::links::Profile;
 use crate::profiles::{ImportResult, ProfileStore, Subscription};
 use crate::routing::{RoutingSnapshot, RoutingStore};
@@ -351,45 +350,4 @@ pub fn relaunch_admin(app: AppHandle) {
     if crate::platform::relaunch_elevated().is_ok() {
         app.exit(0);
     }
-}
-
-// ---- diagnostics ----
-
-#[tauri::command]
-pub async fn diag_run(app: AppHandle, targets: Option<Vec<String>>) -> DiagReport {
-    let server = app.state::<ProfileStore>().active_endpoint();
-    let core_running = app.state::<CoreState>().vpn_connected();
-    let mut targets: Vec<String> = targets
-        .unwrap_or_default()
-        .into_iter()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .collect();
-    if targets.is_empty() {
-        targets.push("www.google.com".to_string());
-    }
-    let input = DiagInput {
-        server,
-        udp_only: app.state::<ProfileStore>().active_outbound().is_some_and(|o| o["type"] == "hysteria2"),
-        core_running,
-        targets,
-    };
-    let mut report = tauri::async_runtime::spawn_blocking(move || diag::run(input))
-        .await
-        .unwrap_or(DiagReport {
-            steps: vec![],
-            verdict: "Не удалось запустить диагностику".to_string(),
-        });
-    // Through the active profile: exit IP, the country Google sees, AI service regions.
-    if core_running && app.state::<ProfileStore>().active_outbound().is_some() {
-        let port = app.state::<SettingsStore>().get().proxy_port;
-        let extra = diag::service_checks(port).await;
-        if report.verdict == "Всё в порядке" {
-            if let Some(bad) = extra.iter().find(|s| s.status == "fail") {
-                report.verdict = format!("Туннель работает, но: {} — {}", bad.label, bad.detail);
-            }
-        }
-        report.steps.extend(extra);
-    }
-    report
 }

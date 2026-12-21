@@ -349,22 +349,6 @@ export default function RoutingPage() {
             </span>
           </label>
         )}
-        {settings?.capture_tun && settings.experimental && (
-          <label style={{ display: "flex", gap: 10, alignItems: "flex-start", marginTop: 10 }}>
-            <input
-              type="checkbox"
-              checked={settings.udp_independent_nat}
-              onChange={(e) => patchTun({ udp_independent_nat: e.target.checked })}
-            />
-            <span>
-              UDP для игр (независимый NAT)
-              <div className="muted" style={{ fontSize: 12 }}>
-                Один внешний порт на сокет игры — тест NAT в играх (Warframe и др.) показывает
-                «умеренный» вместо «строгого». UDP в TUN становится чуть медленнее.
-              </div>
-            </span>
-          </label>
-        )}
       </div>
 
       {config.mode === "rule" && (

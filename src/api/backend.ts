@@ -49,10 +49,8 @@ export async function isHosted(): Promise<boolean> {
 export interface Settings {
   dns_doh: boolean;
   block_quic: boolean;
-  auto_switch: boolean;
   startup_ping: boolean;
   startup_update: boolean;
-  experimental: boolean;
   capture_tun: boolean;
   /** Local proxy port (the system proxy points here; port + 1 is reserved). */
   proxy_port: number;
@@ -78,8 +76,6 @@ export interface Settings {
   ipv4_only: boolean;
   /** TUN: point the system proxy at the client too. */
   tun_system_proxy: boolean;
-  /** TUN + experimental: endpoint-independent NAT for UDP (games see "moderate" NAT). */
-  udp_independent_nat: boolean;
   /** The migration to the built-in tunnel was accepted. */
   wg_migrated: boolean;
 }
@@ -408,25 +404,6 @@ export async function sysproxyStatus(): Promise<SysProxyStatus> {
 
 export async function sysproxyReapply(): Promise<void> {
   await invoke("sysproxy_reapply");
-}
-
-// ---- diagnostics ----
-
-export interface DiagStep {
-  id: string;
-  label: string;
-  status: "ok" | "warn" | "fail" | "skip";
-  detail: string;
-  ms: number | null;
-}
-
-export interface DiagReport {
-  steps: DiagStep[];
-  verdict: string;
-}
-
-export async function diagRun(targets?: string[]): Promise<DiagReport> {
-  return await invoke<DiagReport>("diag_run", { targets: targets ?? null });
 }
 
 // Serialize settings patches and merge each against the last saved backend snapshot.

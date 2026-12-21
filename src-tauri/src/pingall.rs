@@ -68,7 +68,7 @@ fn start_test_core(app: &AppHandle, config: &serde_json::Value, port: u16) -> Re
         if let Some(status) = core.child.try_wait().map_err(|e| e.to_string())? {
             return Err(format!("проверочное ядро завершилось ({status})"));
         }
-        if crate::diag::http_get_at(&controller, "/version", 500).is_some_and(|body| is_version_reply(&body)) {
+        if crate::network::http_get_at(&controller, "/version", 500).is_some_and(|body| is_version_reply(&body)) {
             return Ok(core);
         }
         if started.elapsed() > START_TIMEOUT {
@@ -108,7 +108,7 @@ fn run(
     }
     // The physical adapter, or no test at all: an unbound test could go through the
     // active VPN and show its result for every profile.
-    let uplink = crate::diag::physical_uplink().ok_or(
+    let uplink = crate::network::physical_uplink().ok_or(
         "не найден физический сетевой адаптер с выходом в интернет — без него проверка пошла бы через VPN",
     )?;
     let port = free_port()?;
@@ -120,9 +120,9 @@ fn run(
     let mut results = HashMap::with_capacity(profiles.len());
     probe_all(profiles.len(), |index| {
         let tag = pingall::test_tag(index);
-        let google = crate::diag::clash_delay_at(&controller, &tag, GOOGLE, TEST_TIMEOUT_MS);
+        let google = crate::network::clash_delay_at(&controller, &tag, GOOGLE, TEST_TIMEOUT_MS);
         let fallback = if google.is_none() {
-            crate::diag::clash_delay_at(&controller, &tag, CLOUDFLARE, TEST_TIMEOUT_MS)
+            crate::network::clash_delay_at(&controller, &tag, CLOUDFLARE, TEST_TIMEOUT_MS)
         } else { None };
         pingall::classify(google, fallback)
     }, |index, result| {
@@ -210,7 +210,7 @@ fn recommend(app: &AppHandle, service_id: &str) -> Result<ServiceRecommendation,
     if candidates.len() < 2 {
         return Err("для подбора нужны два разных сервера в текущей группе".into());
     }
-    let uplink = crate::diag::physical_uplink()
+    let uplink = crate::network::physical_uplink()
         .ok_or("не найден физический адаптер для независимой проверки")?;
     let mut passed = 0;
     let mut best: Option<(&Profile, u64)> = None;

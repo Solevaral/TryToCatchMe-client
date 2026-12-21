@@ -218,9 +218,6 @@ impl ProfileStore {
             active_changed = match (&active_before, active_now) {
                 // Тот же сервер с новыми параметрами — переподключение применит их.
                 (Some((before, _)), Some(now)) => before != &now.outbound,
-                // Сервер пропал: переключение на другой — только с автопереключением
-                // (экспериментальная функция). Иначе туннель работает со старыми
-                // параметрами, пока пользователь не выберет сервер сам.
                 (Some(_), None) => true,
                 (None, _) => false,
             };
@@ -278,14 +275,14 @@ impl ProfileStore {
         })
     }
 
-    pub fn can_fail_over(&self, active: &str, manual_auto: bool) -> bool {
-        next_in_group(&self.inner.lock(), active, manual_auto).is_some()
+    pub fn can_fail_over(&self, active: &str) -> bool {
+        next_in_group(&self.inner.lock(), active).is_some()
     }
 
     /// Recheck the active server and its subscription under the same lock as the change.
-    pub fn fail_over(&self, app: &AppHandle, active: &str, manual_auto: bool) -> Result<Option<String>, String> {
+    pub fn fail_over(&self, app: &AppHandle, active: &str) -> Result<Option<String>, String> {
         self.with(app, |g| {
-            let Some(next) = next_in_group(g, active, manual_auto) else { return Ok(None) };
+            let Some(next) = next_in_group(g, active) else { return Ok(None) };
             let name = next.name.clone();
             g.active = Some(next.id.clone());
             Ok(Some(name))
@@ -323,14 +320,6 @@ impl ProfileStore {
         ))
     }
 
-    /// The active profile's server host + port (for diagnostics).
-    pub fn active_endpoint(&self) -> Option<(String, u16)> {
-        let g = self.inner.lock();
-        let active = g.active.as_ref()?;
-        let p = g.profiles.iter().find(|p| &p.id == active)?;
-        Some((p.server.clone(), p.port))
-    }
-
     /// A specific profile's outbound with the given tag (for services pinned to it).
     pub fn outbound_of(&self, id: &str, tag: &str) -> Option<Value> {
         let g = self.inner.lock();
@@ -351,7 +340,7 @@ impl ProfileStore {
     }
 }
 
-fn next_in_group<'a>(state: &'a Persisted, active: &str, manual_auto: bool) -> Option<&'a Profile> {
+fn next_in_group<'a>(state: &'a Persisted, active: &str) -> Option<&'a Profile> {
     if state.active.as_deref() != Some(active) {
         return None;
     }
@@ -359,7 +348,7 @@ fn next_in_group<'a>(state: &'a Persisted, active: &str, manual_auto: bool) -> O
     let group = &state.profiles[idx].subscription;
     let enabled = match group {
         Some(id) => state.subscriptions.iter().any(|sub| &sub.id == id && sub.auto_switch),
-        None => manual_auto,
+        None => false,
     };
     if !enabled {
         return None;
@@ -448,18 +437,11 @@ mod tests {
     }
 
     #[test]
-    fn failover_wraps_and_requires_an_alternative() {
+    fn manual_profiles_never_fail_over() {
         let s = store();
-        let mut state = s.inner.lock();
+        let state = s.inner.lock();
         let a = state.profiles[0].id.clone();
-        let b = state.profiles[1].id.clone();
-        assert!(next_in_group(&state, &a, false).is_none());
-        assert_eq!(next_in_group(&state, &a, true).map(|p| &p.id), Some(&b));
-        state.active = Some(b.clone());
-        assert!(next_in_group(&state, &a, true).is_none());
-        assert_eq!(next_in_group(&state, &b, true).map(|p| &p.id), Some(&a));
-        state.profiles.remove(0);
-        assert!(next_in_group(&state, &b, true).is_none());
+        assert!(next_in_group(&state, &a).is_none());
     }
 
     #[test]
@@ -480,14 +462,14 @@ mod tests {
             state.profiles.push(profile);
         }
         assert!(!state.subscriptions[0].auto_switch);
-        assert!(next_in_group(&state, "liberty-1", true).is_none());
+        assert!(next_in_group(&state, "liberty-1").is_none());
         state.subscriptions[0].auto_switch = true;
-        assert_eq!(next_in_group(&state, "liberty-1", false).unwrap().id, "liberty-2");
+        assert_eq!(next_in_group(&state, "liberty-1").unwrap().id, "liberty-2");
         state.active = Some("liberty-2".into());
-        assert_eq!(next_in_group(&state, "liberty-2", false).unwrap().id, "liberty-1");
+        assert_eq!(next_in_group(&state, "liberty-2").unwrap().id, "liberty-1");
         state.profiles.remove(0);
-        assert!(next_in_group(&state, "liberty-2", true).is_none());
+        assert!(next_in_group(&state, "liberty-2").is_none());
         state.active = Some("personal".into());
-        assert!(next_in_group(&state, "personal", true).is_none());
+        assert!(next_in_group(&state, "personal").is_none());
     }
 }

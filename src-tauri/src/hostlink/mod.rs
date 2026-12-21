@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc;
 
 use crate::core::CoreState;
@@ -169,7 +169,6 @@ fn handle(app: &AppHandle, line: &str) -> Option<String> {
             "capabilities": { "actions": [
                 { "id": "connect", "title": "Подключить" },
                 { "id": "disconnect", "title": "Отключить" },
-                { "id": "diag", "title": "Диагностика" },
             ]},
         })),
         "getStatus" => Ok(status(app)),
@@ -184,11 +183,6 @@ fn handle(app: &AppHandle, line: &str) -> Option<String> {
             }
             Some("disconnect") => {
                 crate::tray::disconnect(app);
-                Ok(status(app))
-            }
-            Some("diag") => {
-                crate::tray::show_main(app);
-                let _ = app.emit("app://run-diagnostics", ());
                 Ok(status(app))
             }
             _ => Err(("unknownAction", "Неизвестное действие".to_string())),

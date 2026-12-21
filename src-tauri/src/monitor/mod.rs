@@ -14,7 +14,6 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::clash::ClashStreams;
 use crate::core::CoreState;
 use crate::profiles::ProfileStore;
-use crate::settings::SettingsStore;
 
 const CHECK_INTERVAL_SECS: u64 = 15;
 /// How often to check that the core is alive and the system proxy is still ours.
@@ -127,7 +126,7 @@ fn watch_hang(app: &AppHandle, strikes: &mut Strikes) -> bool {
         strikes.hang = 0;
         return false;
     }
-    if crate::diag::clash_get("/version", 2000).is_some() {
+    if crate::network::clash_get("/version", 2000).is_some() {
         strikes.hang = 0;
         return false;
     }
@@ -284,8 +283,7 @@ fn run_loop(app: AppHandle, stop: Arc<AtomicBool>) {
             continue;
         }
         core.record_health(&app, ok);
-        let manual_auto = app.state::<SettingsStore>().get().auto_switch_on();
-        let enabled = profiles.can_fail_over(&active, manual_auto);
+        let enabled = profiles.can_fail_over(&active);
         if ok || !enabled {
             fails = 0;
             failed_profile = None;
@@ -307,8 +305,7 @@ fn run_loop(app: AppHandle, stop: Arc<AtomicBool>) {
         // Held through profile change and restart (re-entrant); re-check cancellation so
         // a monitor stopped by the user's Disconnect never restarts the core.
         if stop.load(Ordering::SeqCst) || !core.vpn_connected() { return; }
-        let manual_auto = app.state::<SettingsStore>().get().auto_switch_on();
-        let name = match profiles.fail_over(&app, &active, manual_auto) {
+        let name = match profiles.fail_over(&app, &active) {
             Ok(Some(name)) => name,
             Ok(None) => continue,
             Err(e) => {

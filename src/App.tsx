@@ -12,7 +12,6 @@ import SysProxyLine from "./components/SysProxyLine";
 import ProfilesPage from "./pages/ProfilesPage";
 import RoutingPage from "./pages/RoutingPage";
 import WireGuardPage from "./pages/WireGuardPage";
-import DiagnosticsPage from "./pages/DiagnosticsPage";
 import LogsPage from "./pages/LogsPage";
 import StatisticsPage from "./pages/StatisticsPage";
 import SettingsPage from "./pages/SettingsPage";
@@ -21,7 +20,6 @@ const NAV: { id: Page; label: string; icon: string }[] = [
   { id: "profiles", label: "Профили", icon: "🖧" },
   { id: "routing", label: "Маршрутизация", icon: "⇄" },
   { id: "wireguard", label: "WireGuard", icon: "⛓" },
-  { id: "diagnostics", label: "Диагностика", icon: "🩺" },
   { id: "logs", label: "Логи", icon: "▤" },
   { id: "settings", label: "Настройки", icon: "⚙" },
   { id: "statistics", label: "Статистика", icon: "▥" },
@@ -130,13 +128,6 @@ export default function App() {
         }
       })
     );
-    unlisteners.push(
-      listen("app://run-diagnostics", () => {
-        useAppStore.getState().requestDiagnostics();
-        setPage("diagnostics");
-        window.dispatchEvent(new CustomEvent("ttcm:run-diagnostics"));
-      })
-    );
     // Core log batches, already stripped of known-harmless noise by the backend (the same
     // filter as the log file, so the page and the file agree).
     unlisteners.push(
@@ -224,8 +215,8 @@ export default function App() {
           {status === "connected" && warm === "fail" && (
             <div
               style={{ fontSize: 11, marginTop: 6, color: "var(--err)", cursor: "pointer" }}
-              onClick={() => setPage("diagnostics")}
-              title="Открыть диагностику"
+              onClick={() => setPage("profiles")}
+              title="Открыть профили"
             >
               Трафик через сервер не проходит — проверьте профиль
             </div>
@@ -336,7 +327,6 @@ function MainContent({ page }: { page: Page }) {
         {page === "profiles" && <ProfilesPage />}
         {page === "routing" && <RoutingPage />}
         {page === "wireguard" && <WireGuardPage />}
-        {page === "diagnostics" && <DiagnosticsPage />}
         {page === "logs" && <LogsPage />}
         {page === "settings" && <SettingsPage />}
         {page === "statistics" && <StatisticsPage />}

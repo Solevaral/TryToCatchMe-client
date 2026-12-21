@@ -329,7 +329,7 @@ pub fn check_tunnel(app: &AppHandle) -> Check {
         return none("туннель не подключён");
     };
     if internet {
-        let r = crate::diag::clash_delay_via(wg::WG_TAG, "http://www.gstatic.com/generate_204", 5000);
+        let r = crate::network::clash_delay_via(wg::WG_TAG, "http://www.gstatic.com/generate_204", 5000);
         let (ok, text) = match r {
             Some(ms) => (true, format!("связь есть: интернет через туннель отвечает, {ms} мс")),
             None => (false, "нет ответа через туннель (сервер недоступен, неверные ключи или Endpoint)".to_string()),
@@ -390,7 +390,7 @@ pub async fn wg_status(app: AppHandle, light: Option<bool>) -> WgStatus {
     });
     let (mut connections, mut upload, mut download) = (0, 0, 0);
     if running.is_some() && !light.unwrap_or(false) {
-        let body = tauri::async_runtime::spawn_blocking(|| crate::diag::clash_get("/connections", 2000))
+        let body = tauri::async_runtime::spawn_blocking(|| crate::network::clash_get("/connections", 2000))
             .await
             .ok()
             .flatten();

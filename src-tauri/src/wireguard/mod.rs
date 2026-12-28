@@ -6,7 +6,6 @@
 //! the project has no OS keychain integration yet, and the core needs the key in its
 //! config.json anyway while connected.
 
-use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -22,6 +21,7 @@ use crate::settings::SettingsStore;
 
 #[derive(Default)]
 pub struct WgState {
+    pub(crate) file_guard: crate::storage::LoadGuard,
     inner: Mutex<WgStore>,
     runtime: Mutex<(bool, u16)>,
     /// The tunnel the running core was started with (`None`: no tunnel in the config).
@@ -48,12 +48,8 @@ impl WgState {
     }
 
     pub fn load(&self, app: &AppHandle) {
-        if let Ok(path) = Self::file(app) {
-            if let Ok(bytes) = fs::read(&path) {
-                if let Ok(s) = serde_json::from_slice::<WgStore>(&bytes) {
-                    *self.inner.lock() = s;
-                }
-            }
+        if let Some(s) = self.file_guard.load(Self::file(app)) {
+            *self.inner.lock() = s;
         }
     }
 
@@ -130,7 +126,7 @@ impl WgState {
 
     fn with<R>(&self, app: &AppHandle, f: impl FnOnce(&mut WgStore) -> Result<R, String>) -> Result<R, String> {
         let mut g = self.inner.lock();
-        let result = crate::storage::transaction(&mut *g, f, |next| crate::storage::save(&Self::file(app)?, next))?;
+        let result = crate::storage::transaction(&mut *g, f, |next| self.file_guard.save(&Self::file(app)?, next))?;
         let _ = tauri::Emitter::emit(app, "wg://changed", ());
         Ok(result)
     }
@@ -190,6 +186,20 @@ pub fn wg_update(app: AppHandle, state: State<'_, WgState>, tunnel: WgTunnel) ->
         *slot = WgTunnel { name, ..tunnel };
         Ok(())
     })
+}
+
+/// Convert the editor draft without reading or writing the saved tunnel.
+#[tauri::command]
+pub fn wg_draft_text(tunnel: WgTunnel) -> String {
+    wg::to_conf(&tunnel.interface, &tunnel.peers)
+}
+
+#[tauri::command]
+pub fn wg_draft_form(mut tunnel: WgTunnel, text: String) -> Result<WgTunnel, String> {
+    let (interface, peers) = wg::parse_conf(&text)?;
+    tunnel.interface = interface;
+    tunnel.peers = peers;
+    Ok(tunnel)
 }
 
 /// Replace a tunnel's settings with an edited `.conf` text (name and id are kept).

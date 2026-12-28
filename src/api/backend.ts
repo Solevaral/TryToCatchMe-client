@@ -141,6 +141,8 @@ export interface WgMigration {
 export const wgList = () => invoke<WgStore>("wg_list");
 export const wgImport = (text: string, name: string) => invoke<WgTunnel>("wg_import", { text, name });
 export const wgUpdate = (tunnel: WgTunnel) => invoke<void>("wg_update", { tunnel });
+export const wgDraftText = (tunnel: WgTunnel) => invoke<string>("wg_draft_text", { tunnel });
+export const wgDraftForm = (tunnel: WgTunnel, text: string) => invoke<WgTunnel>("wg_draft_form", { tunnel, text });
 export const wgUpdateConf = (id: string, text: string) => invoke<WgTunnel>("wg_update_conf", { id, text });
 export const wgExport = (id: string) => invoke<string>("wg_export", { id });
 export const wgRemove = (id: string) => invoke<void>("wg_remove", { id });
@@ -161,9 +163,11 @@ export async function isAdmin(): Promise<boolean> {
   return await invoke<boolean>("is_admin");
 }
 
-export async function relaunchAdmin(): Promise<void> {
-  await invoke("relaunch_admin");
+export async function relaunchAdmin(enableTun = false): Promise<void> {
+  await invoke("relaunch_admin", { enableTun });
 }
+
+export const storageErrors = () => invoke<string[]>("storage_errors");
 
 export async function settingsGet(): Promise<Settings> {
   return await invoke<Settings>("settings_get");

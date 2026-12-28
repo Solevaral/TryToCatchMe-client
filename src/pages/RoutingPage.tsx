@@ -78,8 +78,14 @@ export default function RoutingPage() {
           "Режим TUN перехватывает ВЕСЬ трафик системы (включая приложения, которые игнорируют прокси — например Claude), но требует прав администратора.\n\nПерезапустить приложение от имени администратора?"
         );
         if (ok) {
-          await settingsPatch({ capture_tun: true }); // remember the choice
-          await relaunchAdmin(); // app exits and relaunches elevated
+          setSavingUi(true);
+          try {
+            await relaunchAdmin(true);
+          } catch (e) {
+            useAppStore.getState().setLastError(String(e));
+          } finally {
+            setSavingUi(false);
+          }
         }
         return;
       }
@@ -727,11 +733,10 @@ function ServiceEditor({
   const [ips, setIps] = useState(initial.ip_cidrs.join("\n"));
 
   function save() {
-    const id = initial.id || name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || `svc-${Date.now()}`;
+    if (!name.trim()) return;
     onSave({
       ...initial,
-      id,
-      name: name.trim() || id,
+      name: name.trim(),
       icon: icon.trim() || "🔧",
       domains: domains.split("\n").map((s) => s.trim()).filter(Boolean),
       ip_cidrs: ips.split("\n").map((s) => s.trim()).filter(Boolean),
@@ -755,7 +760,7 @@ function ServiceEditor({
         <div style={{ display: "flex", gap: 8, marginTop: 14, justifyContent: "flex-end" }}>
           {onDelete && <button className="btn" style={{ marginRight: "auto" }} onClick={onDelete}>Удалить</button>}
           <button className="btn" onClick={onCancel}>Отмена</button>
-          <button className="btn primary" onClick={save}>Сохранить</button>
+          <button className="btn primary" disabled={!name.trim()} onClick={save}>Сохранить</button>
         </div>
       </div>
     </div>

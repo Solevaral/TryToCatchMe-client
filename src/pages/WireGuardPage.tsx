@@ -14,7 +14,8 @@ import {
   wgSetActive,
   wgStatus,
   wgUpdate,
-  wgUpdateConf,
+  wgDraftText,
+  wgDraftForm,
   type Service,
   type Settings,
   type WgMigration,
@@ -59,6 +60,13 @@ export default function WireGuardPage() {
   const [catalog, setCatalog] = useState<Service[]>([]);
   // Services routed through the VPN: ticking one here sends it past the VPN — warn.
   const [vpnServices, setVpnServices] = useState<string[]>([]);
+  const editor = useRef({ dirty: false, busy: false });
+  const changeEditor = useCallback((next: WgTunnel | null) => {
+    if (editor.current.busy) return;
+    if (editor.current.dirty && !window.confirm("Отменить несохранённые изменения туннеля?")) return;
+    editor.current.dirty = false;
+    setEditing(next);
+  }, []);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const reload = useCallback(async () => {
@@ -74,11 +82,11 @@ export default function WireGuardPage() {
 
   useEffect(() => {
     const escape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { setEditing(null); setExported(null); setShowPaste(false); }
+      if (e.key === "Escape") { changeEditor(null); setExported(null); setShowPaste(false); }
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
-  }, []);
+  }, [changeEditor]);
 
   // Live status while the page is open.
   useEffect(() => {
@@ -261,7 +269,7 @@ export default function WireGuardPage() {
                     Подключить
                   </button>
                 )}
-                <button className="btn" onClick={() => setEditing(structuredClone(t))}>
+                <button className="btn" disabled={editing?.id === t.id} onClick={() => changeEditor(structuredClone(t))}>
                   Изменить
                 </button>
                 <button className="btn" onClick={() => doExport(t)}>
@@ -288,7 +296,12 @@ export default function WireGuardPage() {
         </div>
       </div>
 
-      {editing && <TunnelEditor tunnel={editing} onClose={() => setEditing(null)} onSaved={reload} />}
+      {editing && <TunnelEditor key={editing.id} tunnel={editing} editor={editor}
+        onClose={() => changeEditor(null)} onSaved={() => {
+          editor.current = { dirty: false, busy: false };
+          setEditing(null);
+          void reload().catch(e => setMsg({ ok: false, text: errorText(e) }));
+        }} />}
 
       {exported && (
         <div className="card" style={{ marginBottom: 18 }}>
@@ -472,35 +485,58 @@ export default function WireGuardPage() {
 }
 
 /** Edit a tunnel: the common fields as a form, everything as `.conf` text. */
-function TunnelEditor(props: { tunnel: WgTunnel; onClose: () => void; onSaved: () => Promise<void> }) {
+function TunnelEditor(props: {
+  tunnel: WgTunnel;
+  editor: React.MutableRefObject<{ dirty: boolean; busy: boolean }>;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const [t, setT] = useState<WgTunnel>(props.tunnel);
   const [asText, setAsText] = useState(false);
   const [text, setText] = useState("");
   const [err, setErr] = useState("");
+  const [pending, setPending] = useState(false);
   const peer = t.peers[0];
+  // Keep separators and partially typed values until conversion or save.
+  const [addresses, setAddresses] = useState(t.interface.addresses.join(", "));
+  const [dns, setDns] = useState(t.interface.dns.join(", "));
+  const [allowed, setAllowed] = useState(peer?.allowed_ips.join(", ") ?? "");
+  const list = (v: string) => v.split(",").map(s => s.trim()).filter(Boolean);
 
-  useEffect(() => {
-    if (asText) wgExport(t.id).then(setText).catch((e) => setErr(errorText(e)));
-  }, [asText, t.id]);
+  function form(): WgTunnel {
+    return {
+      ...t, interface: { ...t.interface, addresses: list(addresses), dns: list(dns) },
+      peers: t.peers.map((p, i) => i ? p : { ...p, allowed_ips: list(allowed) }),
+    };
+  }
 
-  async function save() {
+  async function apply(save: boolean) {
+    const editor = props.editor.current;
+    if (editor.busy) return;
+    editor.busy = true;
+    setPending(true);
     setErr("");
     try {
-      if (asText) {
-        await wgUpdateConf(t.id, text);
-        // The name is edited in the form, keep it in sync.
-        if (t.name !== props.tunnel.name) {
-          const fresh = await wgList();
-          const cur = fresh.tunnels.find((x) => x.id === t.id);
-          if (cur) await wgUpdate({ ...cur, name: t.name });
-        }
+      const draft = asText ? await wgDraftForm(t, text) : form();
+      if (save) {
+        // One transaction for name and configuration, including text edits.
+        await wgUpdate(draft);
+        props.onSaved();
+      } else if (asText) {
+        setT(draft);
+        setAddresses(draft.interface.addresses.join(", "));
+        setDns(draft.interface.dns.join(", "));
+        setAllowed(draft.peers[0]?.allowed_ips.join(", ") ?? "");
+        setAsText(false);
       } else {
-        await wgUpdate(t);
+        setText(await wgDraftText(draft));
+        setAsText(true);
       }
-      await props.onSaved();
-      props.onClose();
     } catch (e) {
       setErr(errorText(e));
+    } finally {
+      editor.busy = false;
+      setPending(false);
     }
   }
 
@@ -518,16 +554,21 @@ function TunnelEditor(props: { tunnel: WgTunnel; onClose: () => void; onSaved: (
       style={{ ...fieldStyle, flex: 1, minWidth: 0 }}
     />
   );
-  const list = (v: string) => v.split(",").map((s) => s.trim()).filter(Boolean);
   const num = (v: string) => (v.trim() === "" ? null : Number(v.replace(/\D/g, "")));
   const setPeer = (p: Partial<typeof peer>) => setT({ ...t, peers: [{ ...peer, ...p }, ...t.peers.slice(1)] });
 
   return (
     <div className="card" style={{ marginBottom: 18 }}>
+      <fieldset disabled={pending} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}
+        onInput={event => {
+          if (!(event.target instanceof HTMLInputElement && event.target.type === "checkbox")) {
+            props.editor.current.dirty = true;
+          }
+        }}>
       <div style={{ fontWeight: 600, marginBottom: 10 }}>Туннель «{props.tunnel.name}»</div>
       {row("Имя", input(t.name, (v) => setT({ ...t, name: v })))}
       <label style={{ display: "flex", gap: 8, alignItems: "center", margin: "6px 0 10px", fontSize: 13 }}>
-        <input type="checkbox" checked={asText} onChange={(e) => setAsText(e.target.checked)} />
+        <input type="checkbox" checked={asText} onChange={() => void apply(false)} />
         Редактировать как текст .conf (все поля, включая ключи)
       </label>
       {asText ? (
@@ -540,10 +581,10 @@ function TunnelEditor(props: { tunnel: WgTunnel; onClose: () => void; onSaved: (
       ) : (
         <>
           {row("Endpoint", input(peer?.endpoint ?? "", (v) => setPeer({ endpoint: v.trim() || null }), "адрес:порт"))}
-          {row("Address", input(t.interface.addresses.join(", "), (v) => setT({ ...t, interface: { ...t.interface, addresses: list(v) } })))}
-          {row("DNS", input(t.interface.dns.join(", "), (v) => setT({ ...t, interface: { ...t.interface, dns: list(v) } }), "например 10.6.0.1"))}
+          {row("Address", input(addresses, setAddresses))}
+          {row("DNS", input(dns, setDns, "например 10.6.0.1"))}
           {row("MTU", input(t.interface.mtu?.toString() ?? "", (v) => setT({ ...t, interface: { ...t.interface, mtu: num(v) } }), "по умолчанию"))}
-          {row("AllowedIPs", input(peer?.allowed_ips.join(", ") ?? "", (v) => setPeer({ allowed_ips: list(v) })))}
+          {row("AllowedIPs", input(allowed, setAllowed))}
           {row(
             "PersistentKeepalive",
             input(peer?.persistent_keepalive?.toString() ?? "", (v) => setPeer({ persistent_keepalive: num(v) }), "выкл."),
@@ -557,7 +598,7 @@ function TunnelEditor(props: { tunnel: WgTunnel; onClose: () => void; onSaved: (
       )}
       {err && <div style={{ fontSize: 12, marginTop: 6, color: "var(--err)", whiteSpace: "pre-wrap" }}>{err}</div>}
       <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-        <button className="btn primary" onClick={save}>
+        <button className="btn primary" onClick={() => void apply(true)}>
           Сохранить
         </button>
         <button className="btn" onClick={props.onClose}>
@@ -567,6 +608,7 @@ function TunnelEditor(props: { tunnel: WgTunnel; onClose: () => void; onSaved: (
       <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
         Чтобы применить к работающему туннелю — «↻ Перезапустить WG» слева.
       </div>
+      </fieldset>
     </div>
   );
 }

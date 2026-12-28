@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useAppStore, type Page } from "./store/appStore";
 import { startProfileJobs } from "./store/profileJobs";
 import { useLogStore } from "./store/logStore";
-import { coreStatus, relaunchAdmin, settingsPatch, wgRestart, wgStatus, type WgStatus } from "./api/backend";
+import { coreStatus, relaunchAdmin, storageErrors, wgRestart, wgStatus, type WgStatus } from "./api/backend";
 import { useConnection } from "./hooks/useConnection";
 import { useFreshData } from "./hooks/useFreshData";
 import ErrorBanner from "./components/ErrorBanner";
@@ -105,24 +105,12 @@ export default function App() {
         useLogStore.getState().add("app", e.payload);
       })
     );
-    // TUN is on but the app isn't elevated: offer the two ways out instead of a bare error.
+    // Declining the prompt must not change a saved preference.
     unlisteners.push(
       listen<string>("app://needs-admin", async () => {
-        const relaunch = window.confirm(
-          [
-            "Включён режим перехвата TUN, а приложение запущено без прав администратора.",
-            "",
-            "OK — перезапустить от имени администратора.",
-            "Отмена — выключить TUN (перехват через системный прокси) и подключиться так.",
-          ].join("\n")
-        );
-        if (relaunch) {
-          await relaunchAdmin();
-          return;
-        }
+        if (!window.confirm("Режим TUN требует прав администратора. Перезапустить приложение?")) return;
         try {
-          await settingsPatch({ capture_tun: false });
-          useLogStore.getState().add("app", "TUN выключен — используется системный прокси. Нажмите «Подключить» ещё раз.");
+          await relaunchAdmin();
         } catch (e) {
           setLastError(String(e));
         }
@@ -320,8 +308,13 @@ function ConnControls() {
 
 function MainContent({ page }: { page: Page }) {
   const error = useAppStore((s) => s.lastError);
+  const [blocked, setBlocked] = useState<string[]>([]);
+  useEffect(() => {
+    void storageErrors().then(setBlocked).catch(e => useAppStore.getState().setLastError(String(e)));
+  }, []);
   return (
     <main className="content">
+      {blocked.map((message, i) => <div key={i} role="alert" className="card" style={{ marginBottom: 12, color: "var(--warn)" }}>{message}</div>)}
       <ErrorBanner text={error} dismiss={() => useAppStore.getState().setLastError(null)} />
       <div key={page} className="page-enter">
         {page === "profiles" && <ProfilesPage />}

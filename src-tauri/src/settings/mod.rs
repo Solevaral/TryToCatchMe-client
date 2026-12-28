@@ -1,6 +1,5 @@
 //! Persisted application settings.
 
-use std::fs;
 use std::path::PathBuf;
 
 use parking_lot::Mutex;
@@ -150,6 +149,7 @@ impl Default for Settings {
 
 #[derive(Default)]
 pub struct SettingsStore {
+    pub(crate) file_guard: crate::storage::LoadGuard,
     inner: Mutex<Settings>,
 }
 
@@ -171,16 +171,12 @@ impl SettingsStore {
     }
 
     pub fn load(&self, app: &AppHandle) {
-        if let Ok(path) = Self::file(app) {
-            if let Ok(bytes) = fs::read(&path) {
-                if let Ok(mut s) = serde_json::from_slice::<Settings>(&bytes) {
-                    if let Some(message) = s.repair_port() {
-                        eprintln!("{message}");
-                        let _ = app.emit("app://log", message);
-                    }
-                    *self.inner.lock() = s;
-                }
+        if let Some(mut s) = self.file_guard.load::<Settings>(Self::file(app)) {
+            if let Some(message) = s.repair_port() {
+                eprintln!("{message}");
+                let _ = app.emit("app://log", message);
             }
+            *self.inner.lock() = s;
         }
     }
 
@@ -191,7 +187,7 @@ impl SettingsStore {
     pub fn set(&self, app: &AppHandle, s: Settings) -> Result<(), String> {
         ttcm_core::config::validate_ports(s.proxy_port, 9090, cfg!(target_os = "linux"))?;
         let mut g = self.inner.lock();
-        crate::storage::save(&Self::file(app)?, &s)?;
+        self.file_guard.save(&Self::file(app)?, &s)?;
         *g = s;
         let _ = app.emit("settings://changed", ());
         Ok(())

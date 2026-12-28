@@ -3,7 +3,6 @@
 //! Profiles are kept as JSON in the per-user app config dir. The active profile's
 //! outbound is injected into the sing-box config by `core` on connect.
 
-use std::fs;
 use std::path::PathBuf;
 
 use parking_lot::Mutex;
@@ -42,6 +41,7 @@ pub struct Subscription {
 
 #[derive(Default)]
 pub struct ProfileStore {
+    pub(crate) file_guard: crate::storage::LoadGuard,
     inner: Mutex<Persisted>,
 }
 
@@ -71,13 +71,9 @@ impl ProfileStore {
 
     /// Load profiles from disk (called once at startup).
     pub fn load(&self, app: &AppHandle) -> bool {
-        if let Ok(path) = Self::file(app) {
-            if let Ok(bytes) = fs::read(&path) {
-                if let Ok(p) = serde_json::from_slice::<Persisted>(&bytes) {
-                    *self.inner.lock() = p;
-                    return true;
-                }
-            }
+        if let Some(p) = self.file_guard.load(Self::file(app)) {
+            *self.inner.lock() = p;
+            return true;
         }
         false
     }
@@ -92,7 +88,7 @@ impl ProfileStore {
 
     fn with<R>(&self, app: &AppHandle, change: impl FnOnce(&mut Persisted) -> Result<R, String>) -> Result<R, String> {
         let mut g = self.inner.lock();
-        let result = crate::storage::transaction(&mut *g, change, |next| crate::storage::save(&Self::file(app)?, next))?;
+        let result = crate::storage::transaction(&mut *g, change, |next| self.file_guard.save(&Self::file(app)?, next))?;
         let _ = app.emit("profiles://changed", ());
         Ok(result)
     }
@@ -420,7 +416,7 @@ mod tests {
 
     fn store() -> ProfileStore {
         let profiles = links::parse_many("vless://u@a.invalid:443#a\ntrojan://p@b.invalid:443#b").0;
-        ProfileStore { inner: Mutex::new(Persisted { active: Some(profiles[0].id.clone()), profiles, subscriptions: vec![] }) }
+        ProfileStore { file_guard: Default::default(), inner: Mutex::new(Persisted { active: Some(profiles[0].id.clone()), profiles, subscriptions: vec![] }) }
     }
 
     #[test]

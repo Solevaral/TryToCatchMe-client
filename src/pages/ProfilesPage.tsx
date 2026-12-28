@@ -145,7 +145,12 @@ export default function ProfilesPage() {
     setImporting(true);
     setNotice("Импортирую профили…");
     try {
-      await report(await profilesImport(text));
+      const result = await profilesImport(text);
+      await report(result);
+      if (!result.errors.length && (result.added.length || result.skipped_duplicates)) {
+        setImportDraft("");
+        importDialog.current?.close();
+      }
     } catch (e) {
       setNotice(String(e));
     } finally {
@@ -280,7 +285,7 @@ export default function ProfilesPage() {
       </div>
 
       <div style={{ display: "flex", gap: 10, marginBottom: 12 }}>
-        {!subscription && <button className="btn" onClick={() => importDialog.current?.showModal()} disabled={importing}>
+        {!subscription && <button className="btn" onClick={() => { setNotice(""); importDialog.current?.showModal(); }} disabled={importing}>
           ＋ Добавить сервер
         </button>}
         {!subscription && <button className="btn" onClick={pasteFromClipboard} disabled={importing}>
@@ -291,16 +296,16 @@ export default function ProfilesPage() {
         </button>
       </div>
 
-      <dialog ref={importDialog} className="card import-dialog" aria-labelledby="import-label" onClose={() => setImportDraft("")}>
+      <dialog ref={importDialog} className="card import-dialog" aria-labelledby="import-label" onCancel={e => { if (importing) e.preventDefault(); }}>
         <form onSubmit={(event) => {
           event.preventDefault();
-          importDialog.current?.close();
           void importText(importDraft);
         }}>
           <label htmlFor="import-text" id="import-label">Ссылка на сервер, подписка или конфиг</label>
-          <textarea id="import-text" autoFocus value={importDraft} onChange={(event) => setImportDraft(event.target.value)} spellCheck={false} />
+          <textarea id="import-text" disabled={importing} autoFocus value={importDraft} onChange={(event) => setImportDraft(event.target.value)} spellCheck={false} />
+          {notice && <div role="status" style={{ overflowWrap: "anywhere" }}>{notice}</div>}
           <div className="import-actions">
-            <button type="button" className="btn" onClick={() => importDialog.current?.close()}>Отмена</button>
+            <button type="button" className="btn" disabled={importing} onClick={() => { setImportDraft(""); importDialog.current?.close(); }}>Отмена</button>
             <button type="submit" className="btn primary" disabled={!importDraft.trim() || importing}>Импортировать</button>
           </div>
         </form>

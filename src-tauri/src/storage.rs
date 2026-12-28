@@ -1,7 +1,43 @@
 //! Durable replacement and publish-after-save transactions for JSON stores.
 
 use std::path::Path;
-use serde::Serialize;
+use serde::{de::DeserializeOwned, Serialize};
+
+/// Each store owns its own guard. Only a missing file means first use.
+/// Once loading failed the in-memory defaults cannot overwrite the original.
+#[derive(Default)]
+pub struct LoadGuard(std::sync::OnceLock<String>);
+
+impl LoadGuard {
+    pub fn load<T: DeserializeOwned>(&self, path: Result<std::path::PathBuf, String>) -> Option<T> {
+        let result = path.and_then(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            match std::fs::read(&path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).map(Some)
+                    .map_err(|_| format!("Не удалось прочитать {name}: неверный формат данных.")),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                    && matches!(std::fs::symlink_metadata(&path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) => Ok(None),
+                Err(e) => Err(format!("Не удалось открыть {name}: {e}.")),
+            }
+        });
+        match result {
+            Ok(data) => data,
+            Err(e) => {
+                let _ = self.0.set(format!("{e} Сохранение отключено. Восстановите файл или доступ к нему и перезапустите приложение."));
+                None
+            }
+        }
+    }
+
+    pub fn error(&self) -> Option<String> {
+        self.0.get().cloned()
+    }
+
+    pub fn save(&self, path: &Path, value: &impl Serialize) -> Result<(), String> {
+        if let Some(error) = self.error() { return Err(error); }
+        save(path, value)
+    }
+}
 
 pub fn save(path: &Path, value: &impl Serialize) -> Result<(), String> {
     use std::io::Write;
@@ -66,6 +102,33 @@ pub fn transaction<T: Clone, R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_load_blocks_even_background_saves_without_touching_other_stores() {
+        let dir = std::env::temp_dir().join(format!("ttcm-guard-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("routing.json");
+        std::fs::create_dir(&dir).unwrap();
+        for bytes in [b"{".as_slice(), b"{}".as_slice()] {
+            std::fs::write(&path, bytes).unwrap();
+            let guard = LoadGuard::default();
+            assert!(guard.load::<Vec<u8>>(Ok(path.clone())).is_none());
+            assert!(guard.error().unwrap().contains("routing.json"));
+            let mut live = Vec::<u8>::new();
+            let result = transaction(&mut live, |v| { v.push(1); Ok(()) }, |v| guard.save(&path, v));
+            assert!(result.is_err());
+            assert!(live.is_empty());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        let unreadable = LoadGuard::default();
+        assert!(unreadable.load::<Vec<u8>>(Ok(dir.clone())).is_none());
+        assert!(unreadable.error().is_some());
+        let clean = LoadGuard::default();
+        let other = dir.join("other.json");
+        assert!(clean.load::<Vec<u8>>(Ok(other.clone())).is_none());
+        clean.save(&other, &vec![7]).unwrap();
+        assert_eq!(LoadGuard::default().load::<Vec<u8>>(Ok(other)), Some(vec![7]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn failed_save_or_change_does_not_publish() {

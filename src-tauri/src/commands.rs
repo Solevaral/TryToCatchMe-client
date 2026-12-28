@@ -315,6 +315,17 @@ pub fn sysproxy_reapply(app: AppHandle, state: State<'_, crate::sysproxy::SysPro
 
 // ---- settings ----
 
+// Read after the webview mounts: startup events can precede JS listeners.
+#[tauri::command]
+pub fn storage_errors(app: AppHandle) -> Vec<String> {
+    [
+        app.state::<ProfileStore>().file_guard.error(),
+        app.state::<RoutingStore>().file_guard.error(),
+        app.state::<SettingsStore>().file_guard.error(),
+        app.state::<crate::wireguard::WgState>().file_guard.error(),
+    ].into_iter().flatten().collect()
+}
+
 #[tauri::command]
 pub fn settings_get(store: State<'_, SettingsStore>) -> Settings {
     store.get()
@@ -346,8 +357,21 @@ pub fn is_admin() -> bool {
 
 /// Relaunch the app elevated (UAC), then exit this instance.
 #[tauri::command]
-pub fn relaunch_admin(app: AppHandle) {
-    if crate::platform::relaunch_elevated().is_ok() {
-        app.exit(0);
+pub async fn relaunch_admin(app: AppHandle, enable_tun: Option<bool>) -> Result<(), String> {
+    if enable_tun == Some(true) {
+        if let Some(error) = app.state::<SettingsStore>().file_guard.error() {
+            return Err(error);
+        }
     }
+    tauri::async_runtime::spawn_blocking(crate::platform::relaunch_elevated)
+        .await.map_err(|e| format!("Не удалось перезапустить приложение: {e}"))??;
+    // Do not commit a pending preference until the user accepts the OS prompt.
+    if enable_tun == Some(true) {
+        let store = app.state::<SettingsStore>();
+        let mut current = store.get();
+        current.capture_tun = true;
+        store.set(&app, current)?;
+    }
+    app.exit(0);
+    Ok(())
 }

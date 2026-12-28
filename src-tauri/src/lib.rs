@@ -43,6 +43,8 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    platform::win::wait_for_previous();
     let host_args = hostlink::parse_args();
     let hide_window = host_args.hosted || host_args.minimized;
 
@@ -150,6 +152,7 @@ pub fn run() {
             commands::geo_refresh,
             commands::sysproxy_status,
             commands::sysproxy_reapply,
+            commands::storage_errors,
             commands::settings_get,
             commands::settings_set,
             commands::network_interfaces,
@@ -157,6 +160,8 @@ pub fn run() {
             wireguard::wg_import,
             wireguard::wg_update,
             wireguard::wg_update_conf,
+            wireguard::wg_draft_text,
+            wireguard::wg_draft_form,
             wireguard::wg_export,
             wireguard::wg_remove,
             wireguard::wg_set_active,

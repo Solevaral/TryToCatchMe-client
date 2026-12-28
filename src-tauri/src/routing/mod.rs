@@ -6,7 +6,6 @@
 //! `ttcm_core::routing` on connect.
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::PathBuf;
 
 use parking_lot::Mutex;
@@ -267,6 +266,7 @@ impl RoutePlan {
 
 #[derive(Default)]
 pub struct RoutingStore {
+    pub(crate) file_guard: crate::storage::LoadGuard,
     inner: Mutex<Option<Persisted>>,
 }
 
@@ -292,7 +292,14 @@ fn empty_routing() -> Persisted {
 
 // Save the service and its initial selection in the same transaction.
 // Editing an existing service must preserve disabled status and server pins.
-fn put_service(p: &mut Persisted, svc: Service) {
+fn put_service(p: &mut Persisted, mut svc: Service) {
+    // An empty id is a new custom item. Keep library ids and edits intact.
+    if svc.id.is_empty() {
+        loop {
+            svc.id = format!("svc-{}", uuid::Uuid::new_v4());
+            if !p.catalog.iter().any(|s| s.id == svc.id) { break; }
+        }
+    }
     if let Some(existing) = p.catalog.iter_mut().find(|s| s.id == svc.id) {
         *existing = svc;
         return;
@@ -327,19 +334,11 @@ impl RoutingStore {
     }
 
     pub fn load(&self, app: &AppHandle) {
-        let mut data = None;
-        if let Ok(path) = Self::file(app) {
-            if let Ok(bytes) = fs::read(&path) {
-                if let Ok(p) = serde_json::from_slice::<Persisted>(&bytes) {
-                    data = Some(p);
-                }
-            }
-        }
-        let mut p = data.unwrap_or_else(empty_routing);
+        let mut p = self.file_guard.load(Self::file(app)).unwrap_or_else(empty_routing);
         let before = p.clone();
         let changed = migrate(&mut p) | p.config.migrate_antifilter_mode();
         if changed {
-            let saved = Self::file(app).and_then(|path| crate::storage::save(&path, &p));
+            let saved = Self::file(app).and_then(|path| self.file_guard.save(&path, &p));
             if let Err(e) = saved {
                 p = before;
                 eprintln!("{e}");
@@ -359,7 +358,7 @@ impl RoutingStore {
         // Initialize defaults before taking the transaction lock.
         self.with(|_| ());
         let mut g = self.inner.lock();
-        let result = crate::storage::transaction(&mut *g, |next| Ok(change(next.as_mut().expect("initialized routing"))), |next| crate::storage::save(&Self::file(app)?, next))?;
+        let result = crate::storage::transaction(&mut *g, |next| Ok(change(next.as_mut().expect("initialized routing"))), |next| self.file_guard.save(&Self::file(app)?, next))?;
         let _ = app.emit("routing://changed", ());
         Ok(result)
     }
@@ -370,7 +369,7 @@ impl RoutingStore {
         let mut next = current.clone();
         let cleared = clear_missing_pins(&mut next.config, ids);
         if cleared == 0 { return Ok(()) }
-        crate::storage::save(&Self::file(app)?, &next)?;
+        self.file_guard.save(&Self::file(app)?, &next)?;
         *current = next;
         drop(guard);
         let _ = app.emit("routing://changed", ());
@@ -493,6 +492,23 @@ mod tests {
         assert_eq!(p.config.services[0].id, p.catalog[0].id);
         assert_eq!(p.config.services[0].action, "proxy");
         assert!(p.config.services[0].profile.is_none());
+    }
+
+    #[test]
+    fn new_services_never_replace_other_items_with_similar_names() {
+        let mut p = empty_routing();
+        let mut item = library().remove(0);
+        let original_id = item.id.clone();
+        put_service(&mut p, item.clone());
+        item.id.clear();
+        for name in ["Work Chat", "work-chat", "Work + Chat", "Work Chat"] {
+            item.name = name.into();
+            put_service(&mut p, item.clone());
+        }
+        assert_eq!(p.catalog[0].id, original_id);
+        assert_eq!(p.catalog.len(), 5);
+        assert_eq!(p.config.services.len(), 5);
+        assert_eq!(p.catalog.iter().map(|s| &s.id).collect::<std::collections::HashSet<_>>().len(), 5);
     }
 
     #[test]

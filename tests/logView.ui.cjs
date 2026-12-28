@@ -119,3 +119,26 @@ test("failed writes keep the draft across tab changes and allow retry", async t 
   assert.equal(await button("warning").getAttribute("aria-pressed"), "true");
   assert.equal(await button("Сохранить вид").isDisabled(), true);
 });
+
+test("keyboard actions return focus to the selected log level unless saving failed", async t => {
+  const { page, button } = await openLogs(t);
+  const focused = () => page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const el = document.activeElement;
+    return el.tagName === "BUTTON" ? el.textContent : el.tagName;
+  });
+
+  await button("warning").press("Enter");
+  await button("Сохранить вид").press("Enter");
+  assert.equal(await focused(), "warning");
+
+  await button("error").press("Space");
+  await button("Вернуть вид").press("Space");
+  assert.equal(await focused(), "warning");
+
+  await page.evaluate(() => { Storage.prototype.setItem = () => { throw Error("quota"); }; });
+  await button("debug").press("Enter");
+  await button("Сохранить вид").press("Enter");
+  assert.equal(await focused(), "Сохранить вид");
+  assert.equal(await button("Сохранить вид").isEnabled(), true);
+});

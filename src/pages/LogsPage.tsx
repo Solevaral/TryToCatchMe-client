@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useLogStore } from "../store/logStore";
 import { useAppStore } from "../store/appStore";
@@ -21,12 +21,26 @@ function ts(t: number): string {
 export default function LogsPage() {
   const logs = useLogStore((s) => s.logs);
   const clear = useLogStore((s) => s.clear);
-  const { current, saved, warning } = useLogStore((s) => s.view);
+  const view = useLogStore((s) => s.view);
+  const { current, saved, warning } = view;
   const setView = useLogStore((s) => s.setView);
   const { level, autoscroll } = current;
   const changed = level !== saved.level || autoscroll !== saved.autoscroll;
   const [q, setQ] = useState("");
   const boxRef = useRef<HTMLDivElement>(null);
+  const selectedLevel = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
+
+  function finishView(save: boolean, keyboard: boolean) {
+    returnFocus.current = keyboard;
+    setView(save ? current : saved, save);
+  }
+
+  // Successful actions disable both buttons. Keep focus on the action for retries.
+  useLayoutEffect(() => {
+    if (returnFocus.current && !warning) selectedLevel.current?.focus();
+    returnFocus.current = false;
+  }, [view, warning]);
 
   // Rendering thousands of lines on every batch is what makes the window crawl.
   const RENDER_MAX = 400;
@@ -61,11 +75,11 @@ export default function LogsPage() {
     <div>
       <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 8 }}>
         <h1 className="page-title" style={{ margin: 0, marginRight: "auto" }}>Логи</h1>
-        <button className="btn" disabled={!changed && !warning} onClick={() => setView(saved)}
+        <button className="btn" disabled={!changed && !warning} onClick={(e) => finishView(false, e.detail === 0)}
           title="Вернуть сохранённые уровень и автоскролл">
           Вернуть вид
         </button>
-        <button className="btn" disabled={!changed && !warning} onClick={() => setView(current, true)}
+        <button className="btn" disabled={!changed && !warning} onClick={(e) => finishView(true, e.detail === 0)}
           title="Сохранить уровень и автоскролл без сообщений и поиска">
           Сохранить вид
         </button>
@@ -81,6 +95,7 @@ export default function LogsPage() {
         {LEVELS.map((lv) => (
           <button
             key={lv}
+            ref={level === lv ? selectedLevel : null}
             className={`btn ${level === lv ? "primary" : ""}`}
             style={{ padding: "5px 10px" }}
             aria-pressed={level === lv}

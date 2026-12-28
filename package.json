@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test:log-view": "npm run build && node --test tests/logView.test.mjs tests/logView.ui.cjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",
@@ -23,6 +24,7 @@
     "@types/react": "^18.3.5",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.1",
+    "playwright": "1.66.1",
     "typescript": "^5.6.2",
     "vite": "^5.4.6"
   },

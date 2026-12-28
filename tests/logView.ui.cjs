@@ -1,4 +1,4 @@
-// After npm run build, run node --test tests/logView.ui.cjs with Playwright and Chromium.
+// npm run test:log-view builds the frontend before running the unit and offline UI tests.
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const path = require("node:path");
@@ -76,17 +76,23 @@ test("a reload restores the draft and explicit undo returns to the saved view", 
   assert.equal(await button("Вернуть вид").isDisabled(), true);
 });
 
-test("the search text stays out of both storage slots", async t => {
+test("saving the log view excludes search text and leaves the animation preference intact", async t => {
   const { page, button, logs } = await openLogs(t);
+  await page.evaluate(() => localStorage.setItem("ttcm.ui.animations", "off"));
   const search = page.getByPlaceholder("Поиск…");
   await search.fill("private test string");
   await button("debug").click();
   await button("Сохранить вид").click();
-  assert.deepEqual(await page.evaluate(() => Object.values(localStorage).map(v => JSON.parse(v))),
-    Array(2).fill({ level: "debug", autoscroll: true }));
+  const view = JSON.stringify({ level: "debug", autoscroll: true });
+  assert.deepEqual(await page.evaluate(() => ({ ...localStorage })), {
+    "ttcm.ui.animations": "off",
+    "ttcm.ui.logView.v1.saved": view,
+    "ttcm.ui.logView.v1.draft": view,
+  });
   await page.reload();
   await logs();
   assert.equal(await search.inputValue(), "");
+  assert.equal(await page.locator(".app").getAttribute("data-motion"), "off");
 });
 
 test("invalid draft falls back to the saved view and warns without overwriting it", async t => {
@@ -141,4 +147,36 @@ test("keyboard actions return focus to the selected log level unless saving fail
   await button("Сохранить вид").press("Enter");
   assert.equal(await focused(), "Сохранить вид");
   assert.equal(await button("Сохранить вид").isEnabled(), true);
+});
+
+test("Tab navigation reaches save and restore, and cancelling clear keeps button focus", async t => {
+  const { page, button } = await openLogs(t);
+  const isFocused = name => button(name).evaluate(el => el === document.activeElement);
+  const press = key => page.keyboard.press(key);
+  await button("all").focus();
+  await press("Tab");
+  await press("Enter");
+  assert.equal(await button("info").getAttribute("aria-pressed"), "true");
+  await press("Shift+Tab");
+  await press("Shift+Tab");
+  assert.ok(await isFocused("Сохранить вид"));
+  await press("Enter");
+  assert.ok(await isFocused("info"));
+  await press("Shift+Tab");
+  await press("Space");
+  await press("Shift+Tab");
+  await press("Shift+Tab");
+  assert.ok(await isFocused("Вернуть вид"));
+  await press("Space");
+  assert.ok(await isFocused("info"));
+
+  await button("Очистить").focus();
+  const dialogPromise = page.waitForEvent("dialog");
+  const enter = press("Enter");
+  const dialog = await dialogPromise;
+  const question = dialog.message();
+  await dialog.dismiss();
+  await enter;
+  assert.equal(question, "Очистить журнал?");
+  assert.ok(await isFocused("Очистить"));
 });

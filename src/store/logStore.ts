@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { loadLogView, updateLogView, type LogView, type ViewState } from "./logView";
 
 export interface LogEntry {
   level: string; // info | warning | error | debug | app
@@ -11,6 +12,8 @@ export interface LogEntry {
 const CAP = 1000;
 
 interface LogState {
+  view: ViewState;
+  setView: (current: LogView, save?: boolean) => void;
   logs: LogEntry[];
   add: (level: string, msg: string) => void;
   addMany: (entries: Array<{ level: string; msg: string }>) => void;
@@ -24,6 +27,8 @@ function append(logs: LogEntry[], entries: Array<{ level: string; msg: string }>
 }
 
 export const useLogStore = create<LogState>((set) => ({
+  view: loadLogView(),
+  setView: (current, save) => set((s) => ({ view: updateLogView(s.view, current, save) })),
   logs: [],
   add: (level, msg) => set((s) => ({ logs: append(s.logs, [{ level, msg }]) })),
   addMany: (entries) =>

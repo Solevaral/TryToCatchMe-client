@@ -2,9 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useLogStore } from "../store/logStore";
 import { useAppStore } from "../store/appStore";
-
-const LEVELS = ["all", "info", "warning", "error", "debug"] as const;
-type Level = (typeof LEVELS)[number];
+import { LEVELS } from "../store/logView";
 
 const LEVEL_COLOR: Record<string, string> = {
   info: "var(--text-1)",
@@ -23,9 +21,11 @@ function ts(t: number): string {
 export default function LogsPage() {
   const logs = useLogStore((s) => s.logs);
   const clear = useLogStore((s) => s.clear);
-  const [level, setLevel] = useState<Level>("all");
+  const { current, saved, warning } = useLogStore((s) => s.view);
+  const setView = useLogStore((s) => s.setView);
+  const { level, autoscroll } = current;
+  const changed = level !== saved.level || autoscroll !== saved.autoscroll;
   const [q, setQ] = useState("");
-  const [autoscroll, setAutoscroll] = useState(true);
   const boxRef = useRef<HTMLDivElement>(null);
 
   // Rendering thousands of lines on every batch is what makes the window crawl.
@@ -59,8 +59,23 @@ export default function LogsPage() {
 
   return (
     <div>
-      <h1 className="page-title">Логи</h1>
-      <div className="muted">История сообщений · {logs.length ? `последнее сообщение ${ts(logs[logs.length - 1].t)}` : "сообщений ещё нет"}</div>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 8 }}>
+        <h1 className="page-title" style={{ margin: 0, marginRight: "auto" }}>Логи</h1>
+        <button className="btn" disabled={!changed && !warning} onClick={() => setView(saved)}
+          title="Вернуть сохранённые уровень и автоскролл">
+          Вернуть вид
+        </button>
+        <button className="btn" disabled={!changed && !warning} onClick={() => setView(current, true)}
+          title="Сохранить уровень и автоскролл без сообщений и поиска">
+          Сохранить вид
+        </button>
+      </div>
+      <div role="status" style={{ color: warning ? "var(--warn)" : "var(--text-1)" }}>
+        {warning || (changed
+          ? "Черновик вида сохранён на этом устройстве. Поиск и сообщения не сохраняются."
+          : "Сохраняются только уровень сообщений и автоскролл.")}
+      </div>
+      <div className="muted" style={{ marginBottom: 8 }}>История сообщений · {logs.length ? `последнее сообщение ${ts(logs[logs.length - 1].t)}` : "сообщений ещё нет"}</div>
 
       <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
         {LEVELS.map((lv) => (
@@ -68,7 +83,8 @@ export default function LogsPage() {
             key={lv}
             className={`btn ${level === lv ? "primary" : ""}`}
             style={{ padding: "5px 10px" }}
-            onClick={() => setLevel(lv)}
+            aria-pressed={level === lv}
+            onClick={() => setView({ level: lv, autoscroll })}
           >
             {lv}
           </button>
@@ -90,7 +106,8 @@ export default function LogsPage() {
         <button
           className={`btn ${autoscroll ? "primary" : ""}`}
           style={{ padding: "5px 10px" }}
-          onClick={() => setAutoscroll((v) => !v)}
+          aria-pressed={autoscroll}
+          onClick={() => setView({ level, autoscroll: !autoscroll })}
         >
           Автоскролл
         </button>
@@ -109,7 +126,7 @@ export default function LogsPage() {
           fontFamily: "Consolas, monospace",
           fontSize: 12.5,
           lineHeight: 1.5,
-          height: "calc(100vh - 190px)",
+          height: "calc(100vh - 224px)",
           overflow: "auto",
           background: "var(--bg-0)",
           padding: 12,
